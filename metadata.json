@@ -1,0 +1,6 @@
+{
+  "name": "PrasaTek SpendFlow",
+  "description": "Take Control of Your Money. AI-powered personal finance app with offline SQLite storage, Cloud Firestore sync, budgets, savings goals, analytics, and multi-currency support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

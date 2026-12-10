@@ -1,0 +1,402 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile and financial preferences stored under users/{userId}/profile/main.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address (optional)." },
+        "photoUrl": { "type": "string", "description": "User avatar URL (optional)." },
+        "baseCurrency": { "type": "string", "description": "ISO 4217 base currency code (e.g. USD, EUR, LKR)." },
+        "language": { "type": "string", "description": "Preferred BCP-47 language code (e.g. en)." },
+        "themeMode": { "type": "string", "enum": ["system", "light", "dark"], "description": "UI theme preference." },
+        "budgetWarningPercent": { "type": "integer", "description": "Default budget warning threshold percentage (1-100)." },
+        "aiConsentGranted": { "type": "boolean", "description": "Whether user consented to send financial summary context to Gemini AI." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when updated." }
+      },
+      "required": ["userId", "displayName", "baseCurrency", "language", "themeMode", "budgetWarningPercent", "aiConsentGranted", "createdAt", "updatedAt"]
+    },
+    "FinanceProfile": {
+      "title": "FinanceProfile",
+      "description": "Finance workspace profile (Personal, Business, Family, Side Project) under users/{userId}/financeProfiles/{profileId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "profileType": { "type": "string", "enum": ["personal", "business", "family", "side_project"] },
+        "defaultCurrency": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "profileType", "defaultCurrency", "colorHex", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "FinancialAccount": {
+      "title": "FinancialAccount",
+      "description": "User financial account or wallet stored under users/{userId}/accounts/{accountId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "profileId": { "type": "string", "description": "Workspace profile ID." },
+        "name": { "type": "string", "description": "Account display name." },
+        "type": { "type": "string", "enum": ["bank", "savings", "current", "cash_wallet", "digital_wallet", "paypal", "credit_card", "custom"] },
+        "initialBalance": { "type": "number" },
+        "currency": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "institutionName": { "type": "string" },
+        "description": { "type": "string" },
+        "lowBalanceThreshold": { "type": "number" },
+        "archived": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "type", "initialBalance", "currency", "iconKey", "colorHex", "archived", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "User income or expense transaction stored under users/{userId}/transactions/{transactionId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "accountId": { "type": "string" },
+        "exchangeRate": { "type": "number" },
+        "convertedAmount": { "type": "number" },
+        "baseCurrency": { "type": "string" },
+        "exchangeRateTimestampMillis": { "type": "integer" },
+        "transferId": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "note": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "receiptUri": { "type": "string" },
+        "transactionDateMillis": { "type": "integer" },
+        "recurringId": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amount", "currency", "categoryId", "categoryName", "paymentMethod", "transactionDateMillis", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Transfer": {
+      "title": "Transfer",
+      "description": "Account-to-account internal transfer stored under users/{userId}/transfers/{transferId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "fromAccountId": { "type": "string" },
+        "toAccountId": { "type": "string" },
+        "fromAccountName": { "type": "string" },
+        "toAccountName": { "type": "string" },
+        "amount": { "type": "number" },
+        "fromCurrency": { "type": "string" },
+        "toCurrency": { "type": "string" },
+        "exchangeRate": { "type": "number" },
+        "convertedAmount": { "type": "number" },
+        "transferDateMillis": { "type": "integer" },
+        "note": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fromAccountId", "toAccountId", "fromAccountName", "toAccountName", "amount", "fromCurrency", "toCurrency", "exchangeRate", "convertedAmount", "transferDateMillis", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Budget": {
+      "title": "Budget",
+      "description": "User spending budget stored under users/{userId}/budgets/{budgetId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "name": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "period": { "type": "string", "enum": ["weekly", "monthly", "custom"] },
+        "alertThresholdPercent": { "type": "integer" },
+        "startDateMillis": { "type": "integer" },
+        "endDateMillis": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "categoryId", "categoryName", "amount", "currency", "period", "alertThresholdPercent", "startDateMillis", "endDateMillis", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "User savings goal stored under users/{userId}/goals/{goalId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "name": { "type": "string" },
+        "targetAmount": { "type": "number" },
+        "currentAmount": { "type": "number" },
+        "currency": { "type": "string" },
+        "deadlineMillis": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "targetAmount", "currentAmount", "currency", "deadlineMillis", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Custom or synced category stored under users/{userId}/categories/{categoryId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "iconKey": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "custom": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "type", "iconKey", "colorHex", "custom", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "RecurringTransaction": {
+      "title": "RecurringTransaction",
+      "description": "Recurring template stored under users/{userId}/recurringTransactions/{recurringId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "accountId": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "note": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly", "custom"] },
+        "intervalDays": { "type": "integer" },
+        "nextDueDateMillis": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amount", "currency", "categoryId", "categoryName", "paymentMethod", "frequency", "nextDueDateMillis", "active", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Recurring service subscription stored under users/{userId}/subscriptions/{subscriptionId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "name": { "type": "string" },
+        "provider": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "accountId": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "billingFrequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly", "custom"] },
+        "intervalDays": { "type": "integer" },
+        "nextRenewalMillis": { "type": "integer" },
+        "reminderDaysBefore": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "paused", "cancelled"] },
+        "autoLogTransaction": { "type": "boolean" },
+        "note": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "profileId", "name", "amount", "currency", "accountId", "categoryId", "categoryName", "billingFrequency", "intervalDays", "nextRenewalMillis", "reminderDaysBefore", "status", "autoLogTransaction", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Debt": {
+      "title": "Debt",
+      "description": "Money lent or borrowed record stored under users/{userId}/debts/{debtId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "personName": { "type": "string" },
+        "direction": { "type": "string", "enum": ["lent", "borrowed"] },
+        "principalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "currency": { "type": "string" },
+        "accountId": { "type": "string" },
+        "createdDateMillis": { "type": "integer" },
+        "dueDateMillis": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "settled"] },
+        "note": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "profileId", "personName", "direction", "principalAmount", "paidAmount", "currency", "createdDateMillis", "dueDateMillis", "status", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "DebtPayment": {
+      "title": "DebtPayment",
+      "description": "Partial or full repayment for a debt stored under users/{userId}/debtPayments/{paymentId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "debtId": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "paymentDateMillis": { "type": "integer" },
+        "accountId": { "type": "string" },
+        "note": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "profileId", "debtId", "amount", "currency", "paymentDateMillis", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "NetWorthItem": {
+      "title": "NetWorthItem",
+      "description": "Asset or liability item stored under users/{userId}/netWorthItems/{itemId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileId": { "type": "string" },
+        "name": { "type": "string" },
+        "itemType": { "type": "string", "enum": ["asset", "liability"] },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "note": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "profileId", "name", "itemType", "category", "amount", "currency", "deleted", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "ExchangeRate": {
+      "title": "ExchangeRate",
+      "description": "Cached or manual FX rate override stored under users/{userId}/exchangeRates/{rateId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "baseCurrency": { "type": "string" },
+        "targetCurrency": { "type": "string" },
+        "rate": { "type": "number" },
+        "manualOverride": { "type": "boolean" },
+        "rateTimestampMillis": { "type": "integer" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "baseCurrency", "targetCurrency", "rate", "manualOverride", "rateTimestampMillis", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "NotificationSettings": {
+      "title": "NotificationSettings",
+      "description": "Smart notification preferences stored under users/{userId}/notificationSettings/main.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "budgetAlertsEnabled": { "type": "boolean" },
+        "budgetThresholdPercent": { "type": "integer" },
+        "lowBalanceAlertsEnabled": { "type": "boolean" },
+        "lowBalanceThreshold": { "type": "number" },
+        "dailySummaryEnabled": { "type": "boolean" },
+        "dailySummaryHour": { "type": "integer" },
+        "weeklySummaryEnabled": { "type": "boolean" },
+        "paymentRemindersEnabled": { "type": "boolean" },
+        "goalMilestonesEnabled": { "type": "boolean" },
+        "syncAlertsEnabled": { "type": "boolean" },
+        "clientUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "budgetAlertsEnabled", "budgetThresholdPercent", "lowBalanceAlertsEnabled", "lowBalanceThreshold", "dailySummaryEnabled", "dailySummaryHour", "weeklySummaryEnabled", "paymentRemindersEnabled", "goalMilestonesEnabled", "syncAlertsEnabled", "clientUpdatedAtMillis", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences document (profileId = 'main')."
+    },
+    "/users/{userId}/financeProfiles/{fProfileId}": {
+      "schema": { "$ref": "#/entities/FinanceProfile" },
+      "description": "Per-user workspace profiles (Personal, Business, Family)."
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/FinancialAccount" },
+      "description": "Per-user multi-currency financial accounts."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Per-user income and expense transaction ledger with preserved FX snapshots."
+    },
+    "/users/{userId}/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/Transfer" },
+      "description": "Per-user account-to-account internal transfers."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/Budget" },
+      "description": "Per-user category and overall spending budgets."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/SavingsGoal" },
+      "description": "Per-user multi-currency savings goals."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Per-user custom income and expense categories."
+    },
+    "/users/{userId}/recurringTransactions/{recurringId}": {
+      "schema": { "$ref": "#/entities/RecurringTransaction" },
+      "description": "Per-user recurring income and expense templates."
+    },
+    "/users/{userId}/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Per-user tracked subscriptions."
+    },
+    "/users/{userId}/debts/{debtId}": {
+      "schema": { "$ref": "#/entities/Debt" },
+      "description": "Per-user lending and borrowing records."
+    },
+    "/users/{userId}/debtPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/DebtPayment" },
+      "description": "Per-user debt repayment ledger."
+    },
+    "/users/{userId}/netWorthItems/{itemId}": {
+      "schema": { "$ref": "#/entities/NetWorthItem" },
+      "description": "Per-user asset and liability valuations."
+    },
+    "/users/{userId}/exchangeRates/{rateId}": {
+      "schema": { "$ref": "#/entities/ExchangeRate" },
+      "description": "Per-user cached and manual FX rates."
+    },
+    "/users/{userId}/notificationSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/NotificationSettings" },
+      "description": "Per-user smart notification settings (settingId = 'main')."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user preferences mirror document (settingId = 'main')."
+    }
+  }
+}

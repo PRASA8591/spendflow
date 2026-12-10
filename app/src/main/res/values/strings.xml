@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">PrasaTek SpendFlow</string>
+    <string name="tagline">Take Control of Your Money.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_analytics">Analytics</string>
+    <string name="nav_add">Add</string>
+    <string name="nav_budgets">Budgets</string>
+    <string name="nav_profile">Profile</string>
+    <string name="sign_in_with_google">Continue with Google</string>
+    <string name="auth_subtitle">Track multi-currency cashflow, manage budgets offline, and unlock Gemini AI insights.</string>
+    <string name="status_online_synced">Cloud Synced</string>
+    <string name="status_offline_pending">Offline • %1$d pending</string>
+    <string name="status_syncing">Syncing…</string>
+    <string name="ai_assistant_title">PrasaTek SpendFlow AI</string>
+    <string name="ai_consent_title">Financial Context Access</string>
+    <string name="ai_consent_body">Allow PrasaTek SpendFlow AI to include an anonymized summary of your category totals, budgets, and goals when answering your questions. Email and personal IDs are never sent.</string>
+    <string name="accounts_title">My Accounts</string>
+    <string name="transfer_title">Transfer Money</string>
+    <string name="currencies_title">Currencies &amp; FX</string>
+    <string name="notifications_title">Notifications</string>
+    <string name="notification_permission_rationale_title">Stay Ahead With Smart Alerts</string>
+    <string name="notification_permission_rationale_body">Enable notifications to receive budget threshold warnings, low account balance alerts, upcoming payment reminders, and savings goal milestone celebrations.</string>
+    <string name="notification_listener_label">PrasaTek SpendFlow Smart Bank Reader</string>
+    <string name="about_spendwise_title">About PrasaTek SpendFlow</string>
+    <string name="developer_company">Prasatek System Solutions</string>
+    <string name="developer_phone">0719323239</string>
+    <string name="developer_email">info@prasatek.lk</string>
+    <string name="developer_website">https://www.prasatek.lk</string>
+    <string name="widget_description">Quick view of your active PrasaTek SpendFlow profile balance and monthly spending.</string>
+    <string name="widget_quick_add_label">+ Add</string>
+    <string name="widget_total_balance">Total Balance</string>
+    <string name="widget_spent_placeholder">Spent this month: --</string>
+</resources>
