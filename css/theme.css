@@ -1,0 +1,152 @@
+/* PrasaTek SpendFlow — Design Tokens & Light/Dark Themes */
+/* Matches the native Android fintech palette (Emerald Obsidian + Brushed Gold) */
+
+:root {
+  /* Brand */
+  --emerald-obsidian: #061311;
+  --emerald-logo-bg: #091F1D;
+  --emerald-500: #10B981;
+  --emerald-600: #059669;
+  --emerald-700: #047857;
+  --gold-500: #F59E0B;
+  --gold-600: #D97706;
+  --coral-500: #FB7185;
+  --coral-600: #E11D48;
+  --blue-500: #3B82F6;
+
+  /* Light theme defaults */
+  --bg: #F3F7F6;
+  --bg-elevated: #FFFFFF;
+  --surface: #FFFFFF;
+  --surface-variant: #E7EFED;
+  --surface-hover: #DDE8E5;
+  --sidebar-bg: #091F1D;
+  --sidebar-text: #ECFDF5;
+  --sidebar-muted: #94B5AC;
+  --sidebar-active: rgba(16, 185, 129, 0.18);
+  --text: #0B1F1C;
+  --text-muted: #4B635E;
+  --outline: #C8DAD5;
+  --outline-soft: rgba(11, 31, 28, 0.08);
+
+  --primary: #047857;
+  --primary-hover: #065F46;
+  --primary-soft: #D1FAE5;
+  --primary-ink: #064E3B;
+  --accent: #D97706;
+  --accent-soft: #FEF3C7;
+  --accent-ink: #78350F;
+  --danger: #E11D48;
+  --danger-soft: #FFE4E6;
+  --danger-ink: #881337;
+  --info-soft: #DBEAFE;
+  --info-ink: #1E40AF;
+
+  --shadow-sm: 0 1px 2px rgba(6, 19, 17, 0.05);
+  --shadow-md: 0 8px 24px rgba(6, 19, 17, 0.08);
+  --shadow-lg: 0 16px 40px rgba(6, 19, 17, 0.14);
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --sidebar-width: 260px;
+  --topbar-height: 64px;
+  --bottom-nav-height: 66px;
+}
+
+[data-theme="dark"] {
+  --bg: #061311;
+  --bg-elevated: #0D221E;
+  --surface: #0D221E;
+  --surface-variant: #14312C;
+  --surface-hover: #1A3E38;
+  --sidebar-bg: #040D0B;
+  --sidebar-text: #ECFDF5;
+  --sidebar-muted: #94B5AC;
+  --sidebar-active: rgba(16, 185, 129, 0.22);
+  --text: #ECFDF5;
+  --text-muted: #94B5AC;
+  --outline: #21453E;
+  --outline-soft: rgba(236, 253, 245, 0.08);
+
+  --primary: #10B981;
+  --primary-hover: #34D399;
+  --primary-soft: #064E3B;
+  --primary-ink: #A7F3D0;
+  --accent: #F59E0B;
+  --accent-soft: #451A03;
+  --accent-ink: #FDE68A;
+  --danger: #FB7185;
+  --danger-soft: #4C0519;
+  --danger-ink: #FECDD3;
+  --info-soft: #172554;
+  --info-ink: #BFDBFE;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.5);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media print {
+  .sidebar, .topbar, .bottom-nav, .no-print, .toast-stack, .modal-backdrop {
+    display: none !important;
+  }
+  body, .app-shell, .main-column, .page-content {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  .card {
+    box-shadow: none !important;
+    border: 1px solid #CCC !important;
+    break-inside: avoid;
+  }
+}
