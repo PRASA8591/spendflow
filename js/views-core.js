@@ -56,6 +56,26 @@ export function renderDashboard(actions) {
 
   const container = el('div', { className: 'flex-col gap-4' });
 
+  // Platform maintenance & active announcements (set by Super Admin, read-only for normal users)
+  if (state.systemConfig?.maintenanceMode) {
+    container.appendChild(el('div', { className: 'banner banner-amber' }, [
+      el('div', {}, [
+        el('div', { className: 'fw-700', text: 'Scheduled Maintenance Notice' }),
+        el('div', { className: 'text-sm mt-1', text: state.systemConfig.maintenanceMessage || 'System maintenance is currently in progress.' })
+      ])
+    ]));
+  }
+  const activeAnnouncements = (state.announcements || []).filter((a) => a.active).slice(0, 3);
+  for (const ann of activeAnnouncements) {
+    const cls = ann.severity === 'warn' ? 'banner-amber' : ann.severity === 'success' ? 'banner-emerald' : 'banner-info';
+    container.appendChild(el('div', { className: `banner ${cls}` }, [
+      el('div', {}, [
+        el('div', { className: 'fw-700', text: ann.title }),
+        el('div', { className: 'text-sm mt-1', text: ann.body })
+      ])
+    ]));
+  }
+
   // Hero Balance + Quick Actions
   container.appendChild(el('div', { className: 'card card-hero' }, [
     el('div', { className: 'flex justify-between items-center wrap gap-3' }, [

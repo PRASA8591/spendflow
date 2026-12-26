@@ -9,6 +9,7 @@ import {
   loginAsGuest,
   loginWithEmail,
   loginWithGoogle,
+  logoutUser,
   registerWithEmail,
   recordDebtPayment,
   saveAccount,
@@ -41,6 +42,7 @@ import { renderAccounts, renderDashboard, renderTransactions, renderTransfers } 
 import { renderBudgets, renderCalendar, renderCategories, renderDebts, renderGoals, renderNetWorth, renderSubscriptions } from './views-planning.js';
 import { renderAiAssistant, renderAnalytics, renderCurrency, renderReports } from './views-insights.js';
 import { applyTheme, renderProfile, renderReviewQueue, renderSecurity, renderSettings, renderSourceMapping } from './views-system.js';
+import { renderAdminPanel } from './views-admin.js';
 
 const root = document.getElementById('app-root');
 let sidebarOpen = false;
@@ -97,9 +99,27 @@ const NAV_GROUPS = [
   }
 ];
 
-const ROUTE_TITLES = Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i.title])));
+const ADMIN_NAV_GROUP = {
+  label: 'Administration',
+  items: [
+    { id: 'admin', icon: '⛨', title: 'Admin Panel' }
+  ]
+};
+
+const ROUTE_TITLES = {
+  ...Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i.title]))),
+  admin: 'Admin Panel'
+};
+
+function getVisibleNavGroups() {
+  return state.isSuperAdmin ? [ADMIN_NAV_GROUP, ...NAV_GROUPS] : NAV_GROUPS;
+}
 
 function navigate(routeId) {
+  if (routeId === 'admin' && !state.isSuperAdmin) {
+    pushToast('Super Admin custom claim required to access Admin Panel.', 'warn');
+    routeId = 'dashboard';
+  }
   state.route = ROUTE_TITLES[routeId] ? routeId : 'dashboard';
   sidebarOpen = false;
   destroyAllCharts();
@@ -112,6 +132,12 @@ function navigate(routeId) {
 
 function readRouteFromHash() {
   const clean = (window.location.hash || '').replace(/^#\/?/, '').trim();
+  if (clean === 'admin' && state.claimVerified && !state.isSuperAdmin) {
+    state.route = 'dashboard';
+    window.history.replaceState(null, '', '#/dashboard');
+    pushToast('Super Admin custom claim required to access Admin Panel.', 'warn');
+    return;
+  }
   if (ROUTE_TITLES[clean]) state.route = clean;
 }
 
@@ -701,6 +727,9 @@ function mapAuthError(err) {
 
 function renderCurrentPage() {
   switch (state.route) {
+    case 'admin':
+      if (!state.isSuperAdmin) return renderDashboard(actions);
+      return renderAdminPanel(actions);
     case 'accounts': return renderAccounts(actions);
     case 'transactions': return renderTransactions(actions);
     case 'transfers': return renderTransfers(actions);
@@ -739,7 +768,7 @@ function renderAppShell() {
       ]),
       el('button', { className: 'btn-icon mobile-only', style: { color: '#ECFDF5' }, 'aria-label': 'Close menu', text: '✕', onClick: () => { sidebarOpen = false; notify(); } })
     ]),
-    el('nav', { className: 'sidebar-nav', 'aria-label': 'Main navigation' }, NAV_GROUPS.flatMap((group) => [
+    el('nav', { className: 'sidebar-nav', 'aria-label': 'Main navigation' }, getVisibleNavGroups().flatMap((group) => [
       el('div', { className: 'nav-section-label', text: group.label }),
       ...group.items.map((item) => el('button', {
         className: `nav-item ${state.route === item.id ? 'active' : ''}`,
@@ -767,6 +796,14 @@ function renderAppShell() {
       el('h1', { className: 'topbar-title', text: ROUTE_TITLES[state.route] || 'Dashboard' })
     ]),
     el('div', { className: 'flex items-center gap-2' }, [
+      state.isSuperAdmin ? el('button', {
+        type: 'button',
+        className: 'pill pill-amber',
+        style: { border: 'none', cursor: 'pointer' },
+        title: 'Open Super Admin Panel',
+        text: 'SUPER ADMIN',
+        onClick: () => navigate('admin')
+      }) : null,
       el('span', { className: 'pill pill-muted mono', text: getBaseCurrency() }),
       el('button', {
         className: 'btn-icon',
@@ -821,12 +858,26 @@ function render() {
   const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
   const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
 
-  if (!state.authReady) {
+  if (!state.authReady || (state.user && state.claimVerifying)) {
     clearAndAppend(root, el('div', { className: 'loading-screen' }, [
       el('img', { className: 'brand-logo brand-logo-lg', src: 'assets/logo.jpg', alt: APP_META.name }),
       el('div', { className: 'spinner' }),
-      el('div', { className: 'text-sm text-muted', text: `Loading ${APP_META.name}…` })
+      el('div', { className: 'text-sm text-muted', text: state.claimVerifying ? 'Verifying Firebase Auth custom claim…' : `Loading ${APP_META.name}…` })
     ]));
+    return;
+  }
+
+  // Suspended user gate (never locks out a verified Super Admin)
+  if (state.user && !state.isSuperAdmin && state.directoryEntry?.accountStatus === 'suspended') {
+    clearAndAppend(root, el('div', { className: 'loading-screen', style: { padding: '24px' } }, [
+      el('div', { className: 'card flex-col gap-3', style: { maxWidth: '460px', textAlign: 'center' } }, [
+        el('img', { className: 'brand-logo brand-logo-lg', src: 'assets/logo.jpg', alt: APP_META.name, style: { margin: '0 auto' } }),
+        el('h2', { style: { margin: 0 }, text: 'Account Suspended' }),
+        el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: state.directoryEntry.suspendedReason || 'Your account has been suspended by a Super Admin. Contact support for assistance.' }),
+        el('div', { className: 'text-xs text-muted mono', text: `Support: ${APP_META.email}` }),
+        el('button', { className: 'btn btn-danger', text: 'Sign Out', onClick: () => logoutUser() })
+      ])
+    ]), renderToasts());
     return;
   }
 
@@ -847,4 +898,30 @@ function render() {
 readRouteFromHash();
 subscribe(render);
 render();
-startAuthListener();
+startAuthListener((authInfo) => {
+  if (!authInfo) {
+    state.route = 'dashboard';
+    return;
+  }
+  const hashRoute = (window.location.hash || '').replace(/^#\/?/, '').trim();
+  if (authInfo.isSuperAdmin) {
+    // Verified Super Admin lands directly on the Admin Panel after login
+    if (!hashRoute || hashRoute === 'dashboard' || hashRoute === 'admin') {
+      navigate('admin');
+    } else if (ROUTE_TITLES[hashRoute]) {
+      navigate(hashRoute);
+    } else {
+      navigate('admin');
+    }
+  } else {
+    // Normal User always routes to User Dashboard if requesting Admin Panel
+    if (hashRoute === 'admin') {
+      pushToast('Super Admin custom claim required to access Admin Panel.', 'warn');
+      navigate('dashboard');
+    } else if (!hashRoute || !ROUTE_TITLES[hashRoute]) {
+      navigate('dashboard');
+    } else {
+      navigate(hashRoute);
+    }
+  }
+});

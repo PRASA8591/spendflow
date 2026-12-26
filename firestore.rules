@@ -15,6 +15,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Verified exclusively from Firebase Auth signed JWT custom claims (minted server-side via Admin SDK)
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        request.auth.token.get('superAdmin', false) == true ||
+        request.auth.token.get('role', '') == 'super_admin'
+      );
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -331,6 +339,119 @@ service cloud.firestore {
              data.clientUpdatedAtMillis is int && data.clientUpdatedAtMillis >= 0 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserDirectoryEntry(data, targetUid) {
+      return data.userId is string && data.userId == targetUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             isValidCurrency(data.baseCurrency) &&
+             data.accountStatus is string && data.accountStatus in ['active', 'suspended'] &&
+             (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 240)) &&
+             (!('roleNote' in data) || (data.roleNote is string && data.roleNote.size() <= 60)) &&
+             isValidTimestamp(data.lastSeenAt) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSystemConfig(data) {
+      return data.maintenanceMode is bool &&
+             data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400 &&
+             data.allowNewSignups is bool &&
+             data.minSupportedVersion is string && data.minSupportedVersion.size() >= 1 && data.minSupportedVersion.size() <= 24 &&
+             isValidCurrency(data.defaultCurrency) &&
+             data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             data.severity is string && data.severity in ['info', 'warn', 'success'] &&
+             data.active is bool &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorUid is string && data.actorUid == request.auth.uid &&
+             (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160)) &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+             data.target is string && data.target.size() >= 1 && data.target.size() <= 160 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- ADMIN & PLATFORM COLLECTIONS (CUSTOM-CLAIM PROTECTED) ---
+
+    // Non-sensitive user metadata directory (financial records under /users/{uid} remain strictly owner-only)
+    match /userDirectory/{targetUserId} {
+      allow list: if isSuperAdmin();
+      allow get: if isOwner(targetUserId) || isSuperAdmin();
+      allow create: if isOwner(targetUserId) &&
+                       isValidId(targetUserId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'baseCurrency', 'accountStatus', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'baseCurrency', 'accountStatus', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                       incoming().accountStatus == 'active' &&
+                       isValidUserDirectoryEntry(incoming(), targetUserId);
+      allow update: if isValidId(targetUserId) &&
+                       isValidUserDirectoryEntry(incoming(), targetUserId) &&
+                       isImmutableOwnerOnUpdate(targetUserId) &&
+                       isImmutableCreatedAtOnUpdate() &&
+                       (
+                         (isOwner(targetUserId) &&
+                          incoming().accountStatus == existing().accountStatus &&
+                          hasValidUpdateDiff(['displayName', 'email', 'baseCurrency', 'lastSeenAt', 'updatedAt'])) ||
+                         (isSuperAdmin() &&
+                          hasValidUpdateDiff(['accountStatus', 'suspendedReason', 'roleNote', 'updatedAt']))
+                       );
+      allow delete: if isSuperAdmin() && isValidId(targetUserId);
+    }
+
+    // Platform-wide settings (readable by signed-in users for maintenance banner; writable ONLY by Super Admin)
+    match /systemConfig/{configId} {
+      allow get: if isSignedIn() && configId == 'main';
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() &&
+                       configId == 'main' &&
+                       incoming().keys().hasAll(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'updatedByUid', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'updatedByUid', 'updatedAt']) &&
+                       isValidSystemConfig(incoming());
+      allow update: if isSuperAdmin() &&
+                       configId == 'main' &&
+                       isValidSystemConfig(incoming()) &&
+                       hasValidUpdateDiff(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Platform announcements (readable by signed-in users; managed ONLY by Super Admin)
+    match /adminAnnouncements/{announcementId} {
+      allow list, get: if isSignedIn();
+      allow create: if isSuperAdmin() &&
+                       isValidId(announcementId) &&
+                       incoming().keys().hasAll(['title', 'body', 'severity', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'body', 'severity', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       isValidAnnouncement(incoming());
+      allow update: if isSuperAdmin() &&
+                       isValidId(announcementId) &&
+                       isValidAnnouncement(incoming()) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       isImmutableCreatedAtOnUpdate() &&
+                       hasValidUpdateDiff(['title', 'body', 'severity', 'active', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(announcementId);
+    }
+
+    // Immutable append-only audit log (Super Admin read/create only; zero updates or deletes)
+    match /auditLogs/{logId} {
+      allow list, get: if isSuperAdmin();
+      allow create: if isSuperAdmin() &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll(['actorUid', 'action', 'target', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorEmail', 'action', 'target', 'summary', 'createdAt']) &&
+                       isValidAuditLog(incoming());
+      allow update, delete: if false;
     }
 
     // --- USER-SCOPED COLLECTIONS ---

@@ -6,6 +6,7 @@ import { ANDROID_BANK_SOURCES, APP_META, DEFAULT_PROFILE_ID, FIRESTORE_DATABASE_
 import {
   deleteAllCloudUserData,
   logoutUser,
+  refreshAuthClaims,
   saveFinanceProfile,
   saveNotificationSettings,
   updateUserProfile,
@@ -85,11 +86,28 @@ export function renderProfile(actions) {
           text: (profile?.displayName || user?.email || 'U').slice(0, 1).toUpperCase()
         }),
         el('div', { className: 'grow' }, [
-          el('div', { className: 'fw-800', style: { fontSize: '1.15rem' }, text: profile?.displayName || 'PrasaTek SpendFlow User' }),
+          el('div', { className: 'flex items-center gap-2 wrap' }, [
+            el('div', { className: 'fw-800', style: { fontSize: '1.15rem' }, text: profile?.displayName || 'PrasaTek SpendFlow User' }),
+            el('span', { className: `pill ${state.isSuperAdmin ? 'pill-amber' : 'pill-emerald'}`, text: state.isSuperAdmin ? 'SUPER ADMIN' : 'NORMAL USER' })
+          ]),
           el('div', { className: 'text-sm text-muted', text: isGuest ? 'Guest Session (Temporary)' : (user?.email || 'Signed In') }),
           el('div', { className: 'text-xs text-muted mono mt-1', text: `UID: ${user?.uid || '—'}` })
         ]),
-        el('button', { className: 'btn btn-danger', text: 'Sign Out', onClick: () => logoutUser() })
+        el('div', { className: 'flex gap-2 wrap' }, [
+          el('button', {
+            className: 'btn btn-outline btn-sm',
+            text: 'Re-verify Claim',
+            onClick: async () => {
+              try {
+                const info = await refreshAuthClaims();
+                pushToast(`Verified role: ${info.isSuperAdmin ? 'SUPER ADMIN' : 'NORMAL USER'}`);
+                if (info.isSuperAdmin) actions.navigate('admin');
+                else if (state.route === 'admin') actions.navigate('dashboard');
+              } catch (err) { pushToast(err.message, 'error'); }
+            }
+          }),
+          el('button', { className: 'btn btn-danger btn-sm', text: 'Sign Out', onClick: () => logoutUser() })
+        ])
       ]),
       el('div', { className: 'form-grid mt-2' }, [
         el('div', { className: 'field' }, [el('label', { text: 'Display Name' }), nameInput]),

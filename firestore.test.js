@@ -478,3 +478,164 @@ test("Accounts, NotificationSettings, updates, legacy repair, and cross-user upd
   );
 });
 
+test("Super Admin custom claim RBAC: enforces claim checks, immutable audit logs, and keeps private ledgers isolated", async () => {
+  const adminUid = "super_admin_001";
+  const adminByClaimDb = testEnv
+    .authenticatedContext(adminUid, { superAdmin: true, role: "super_admin", email: "admin@example.com" })
+    .firestore();
+  const adminByRoleOnlyDb = testEnv
+    .authenticatedContext("super_admin_002", { role: "super_admin", email: "admin2@example.com" })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com" }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const created = new Date(Date.now() - 6000);
+  const later = new Date(Date.now() - 1000);
+
+  // Alice creates her own active userDirectory metadata entry
+  await assertSucceeds(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Morgan",
+      email: "alice@example.com",
+      baseCurrency: "LKR",
+      accountStatus: "active",
+      lastSeenAt: created,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice CANNOT create a pre-suspended entry or self-reactivate/escalate status
+  await assertFails(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      accountStatus: "suspended",
+      updatedAt: later,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      roleNote: "super_admin",
+      updatedAt: later,
+    })
+  );
+
+  // Normal user CANNOT list userDirectory
+  await assertFails(aliceDb.collection("userDirectory").get());
+
+  // Super Admin CAN list userDirectory and suspend Alice
+  await assertSucceeds(adminByClaimDb.collection("userDirectory").get());
+  await assertSucceeds(
+    adminByClaimDb.collection("userDirectory").doc(ALICE_UID).update({
+      accountStatus: "suspended",
+      suspendedReason: "Security review",
+      updatedAt: later,
+    })
+  );
+
+  // Suspended Alice CANNOT self-reactivate
+  await assertFails(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      accountStatus: "active",
+      updatedAt: later,
+    })
+  );
+
+  // Private user ledgers stay isolated even from Super Admin
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection(`users/${ALICE_UID}/transactions`).doc("tx_private").set({
+      userId: ALICE_UID,
+      type: "expense",
+      amount: 100,
+      currency: "LKR",
+      categoryId: "exp_food",
+      categoryName: "Food",
+      paymentMethod: "Cash",
+      transactionDateMillis: Date.now() - 5000,
+      deleted: false,
+      clientUpdatedAtMillis: Date.now() - 5000,
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+  await assertFails(adminByClaimDb.collection(`users/${ALICE_UID}/transactions`).get());
+
+  // systemConfig: unauth denied, normal user read-only, Super Admin writable
+  await assertFails(unauthDb.collection("systemConfig").doc("main").get());
+  await assertFails(
+    aliceDb.collection("systemConfig").doc("main").set({
+      maintenanceMode: true,
+      maintenanceMessage: "Unauthorized",
+      allowNewSignups: false,
+      minSupportedVersion: "1.0.0",
+      defaultCurrency: "LKR",
+      updatedByUid: ALICE_UID,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    adminByRoleOnlyDb.collection("systemConfig").doc("main").set({
+      maintenanceMode: false,
+      maintenanceMessage: "All systems operational",
+      allowNewSignups: true,
+      minSupportedVersion: "2.6.0",
+      defaultCurrency: "LKR",
+      updatedByUid: "super_admin_002",
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("systemConfig").doc("main").get());
+
+  // adminAnnouncements: signed-in read, Super Admin CRUD only
+  await assertFails(
+    aliceDb.collection("adminAnnouncements").doc("ann_1").set({
+      title: "Fake Notice",
+      body: "No claim",
+      severity: "warn",
+      active: true,
+      createdByUid: ALICE_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    adminByClaimDb.collection("adminAnnouncements").doc("ann_1").set({
+      title: "Scheduled Sync Maintenance",
+      body: "Brief maintenance window tonight.",
+      severity: "info",
+      active: true,
+      createdByUid: adminUid,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("adminAnnouncements").get());
+  await assertFails(aliceDb.collection("adminAnnouncements").doc("ann_1").delete());
+
+  // auditLogs: Super Admin append-only, immutable, normal users denied
+  await assertFails(aliceDb.collection("auditLogs").get());
+  await assertFails(
+    aliceDb.collection("auditLogs").doc("log_bad").set({
+      actorUid: ALICE_UID,
+      action: "TEST",
+      target: "x",
+      summary: "y",
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    adminByClaimDb.collection("auditLogs").doc("log_1").set({
+      actorUid: adminUid,
+      actorEmail: "admin@example.com",
+      action: "USER_SUSPEND",
+      target: ALICE_UID,
+      summary: "Suspended account for security review",
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(adminByClaimDb.collection("auditLogs").get());
+  await assertFails(adminByClaimDb.collection("auditLogs").doc("log_1").update({ summary: "tampered" }));
+  await assertFails(adminByClaimDb.collection("auditLogs").doc("log_1").delete());
+});
+
+

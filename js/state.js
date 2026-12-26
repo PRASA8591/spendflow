@@ -9,7 +9,14 @@ const listeners = new Set();
 
 export const state = {
   authReady: false,
+  claimVerifying: false,
+  claimVerified: false,
   user: null,
+  role: 'user', // 'super_admin' | 'user'
+  isSuperAdmin: false,
+  claims: {},
+  tokenMeta: null,
+  directoryEntry: null,
   profile: null,
   activeProfileId: DEFAULT_PROFILE_ID,
   theme: 'system', // system | light | dark
@@ -18,6 +25,9 @@ export const state = {
   syncError: null,
   lastSyncedAt: null,
   route: 'dashboard',
+  // Admin UI state
+  adminTab: 'overview',
+  adminUserSearch: '',
   // Filters
   txSearch: '',
   txTypeFilter: 'all',
@@ -41,6 +51,12 @@ export const state = {
   netWorthItems: [],
   exchangeRates: [],
   notificationSettings: null,
+  // Platform collections (readable by signed-in users; writable only by Super Admin)
+  systemConfig: null,
+  announcements: [],
+  // Super Admin-only collections (empty unless custom claim verified)
+  adminUsers: [],
+  auditLogs: [],
   // Local UI state
   toasts: [],
   modal: null
@@ -85,6 +101,13 @@ export function notify() {
 }
 
 export function resetUserData() {
+  state.claimVerifying = false;
+  state.claimVerified = false;
+  state.role = 'user';
+  state.isSuperAdmin = false;
+  state.claims = {};
+  state.tokenMeta = null;
+  state.directoryEntry = null;
   state.profile = null;
   state.activeProfileId = DEFAULT_PROFILE_ID;
   state.financeProfiles = [];
@@ -101,6 +124,12 @@ export function resetUserData() {
   state.netWorthItems = [];
   state.exchangeRates = [];
   state.notificationSettings = null;
+  state.systemConfig = null;
+  state.announcements = [];
+  state.adminUsers = [];
+  state.auditLogs = [];
+  state.adminTab = 'overview';
+  state.adminUserSearch = '';
   state.txPage = 1;
   state.syncStatus = 'connecting';
   state.syncError = null;

@@ -70,8 +70,17 @@ export const db = firestoreInstance;
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 let activeUnsubscribers = [];
+let adminUnsubscribers = [];
+
+function detachAdminListeners() {
+  for (const unsub of adminUnsubscribers) {
+    try { unsub(); } catch {}
+  }
+  adminUnsubscribers = [];
+}
 
 function detachListeners() {
+  detachAdminListeners();
   for (const unsub of activeUnsubscribers) {
     try { unsub(); } catch {}
   }
@@ -95,6 +104,63 @@ function safeId(id) {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(String(id || ''));
 }
 
+// ---------- Custom Claim Verification ----------
+
+export function isSuperAdminClaims(claims) {
+  if (!claims || typeof claims !== 'object') return false;
+  return claims.superAdmin === true || claims.role === 'super_admin';
+}
+
+export async function verifyUserRoleClaim(user, forceRefresh = true) {
+  const result = await user.getIdTokenResult(forceRefresh);
+  const rawClaims = result?.claims || {};
+  const isAdmin = isSuperAdminClaims(rawClaims);
+  const role = isAdmin ? 'super_admin' : 'user';
+  // Expose only safe non-sensitive claim metadata for diagnostics UI
+  const safeClaims = {
+    role: typeof rawClaims.role === 'string' ? rawClaims.role : (isAdmin ? 'super_admin' : 'user'),
+    superAdmin: rawClaims.superAdmin === true,
+    emailVerified: Boolean(rawClaims.email_verified),
+    signInProvider: result?.signInProvider || 'unknown',
+    authTime: result?.authTime || '',
+    issuedAtTime: result?.issuedAtTime || '',
+    expirationTime: result?.expirationTime || ''
+  };
+  return {
+    isSuperAdmin: isAdmin,
+    role,
+    claims: safeClaims,
+    tokenMeta: {
+      verifiedAt: Date.now(),
+      signInProvider: safeClaims.signInProvider,
+      issuedAtTime: safeClaims.issuedAtTime,
+      expirationTime: safeClaims.expirationTime
+    }
+  };
+}
+
+export async function refreshAuthClaims() {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Not signed in.');
+  const prevAdmin = state.isSuperAdmin;
+  const info = await verifyUserRoleClaim(user, true);
+  state.isSuperAdmin = info.isSuperAdmin;
+  state.role = info.role;
+  state.claims = info.claims;
+  state.tokenMeta = info.tokenMeta;
+  state.claimVerified = true;
+
+  if (info.isSuperAdmin && !prevAdmin) {
+    attachAdminListeners();
+  } else if (!info.isSuperAdmin && prevAdmin) {
+    detachAdminListeners();
+    state.adminUsers = [];
+    state.auditLogs = [];
+  }
+  notify();
+  return info;
+}
+
 // ---------- Auth Operations ----------
 
 export function startAuthListener(onReady) {
@@ -109,18 +175,62 @@ export function startAuthListener(onReady) {
       return;
     }
 
+    // Step 1: Firebase Auth succeeded — hold UI on claim verification gate
     state.user = user;
+    state.claimVerifying = true;
+    state.claimVerified = false;
     state.authReady = true;
     state.syncStatus = navigator.onLine ? 'connecting' : 'offline';
     notify();
 
+    // Step 2: Verify Firebase Auth Custom Claim (force-refresh token to pick up latest grants/revokes)
+    let isAdmin = false;
+    try {
+      const info = await verifyUserRoleClaim(user, true);
+      isAdmin = info.isSuperAdmin;
+      state.isSuperAdmin = info.isSuperAdmin;
+      state.role = info.role;
+      state.claims = info.claims;
+      state.tokenMeta = info.tokenMeta;
+    } catch {
+      // Fail-closed: if token refresh fails (e.g. offline), attempt cached token once, otherwise normal user
+      try {
+        const cached = await verifyUserRoleClaim(user, false);
+        isAdmin = cached.isSuperAdmin;
+        state.isSuperAdmin = cached.isSuperAdmin;
+        state.role = cached.role;
+        state.claims = cached.claims;
+        state.tokenMeta = cached.tokenMeta;
+      } catch {
+        state.isSuperAdmin = false;
+        state.role = 'user';
+        state.claims = { role: 'user', superAdmin: false };
+      }
+    } finally {
+      state.claimVerifying = false;
+      state.claimVerified = true;
+      notify();
+    }
+
+    // Step 3: Bootstrap own profile & directory metadata
     try {
       await ensureProfileDoc(user);
     } catch (err) {
       console.warn('Profile bootstrap notice:', err?.message);
     }
+    try {
+      await syncUserDirectoryEntry(user);
+    } catch (err) {
+      console.warn('Directory sync notice:', err?.message);
+    }
+
+    // Step 4: Attach real-time listeners (platform + user; admin-only ONLY when claim verified)
     attachRealtimeListeners(user.uid);
-    onReady?.(user);
+    attachPlatformListeners(user.uid);
+    if (isAdmin) {
+      attachAdminListeners();
+    }
+    onReady?.({ user, isSuperAdmin: isAdmin });
   });
 }
 
@@ -211,6 +321,45 @@ async function ensureProfileDoc(user, fallbackName) {
   await setDoc(ref, payload);
 }
 
+// ---------- Non-Sensitive Directory Sync (Metadata Only — Never Private Ledgers) ----------
+
+async function syncUserDirectoryEntry(user) {
+  const ref = doc(db, 'userDirectory', user.uid);
+  const snap = await getDoc(ref);
+  const displayName = cleanStr(state.profile?.displayName || user.displayName, 80) || 'PrasaTek SpendFlow User';
+  const baseCurrency = normalizeCurrency(state.profile?.baseCurrency || DEFAULT_BASE_CURRENCY);
+  const email = cleanStr(user.email, 160);
+
+  if (snap.exists()) {
+    const cur = snap.data();
+    state.directoryEntry = { id: snap.id, ...cur };
+    const upd = {
+      displayName,
+      baseCurrency,
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (email) upd.email = email;
+    if (!cur.createdAt) upd.createdAt = serverTimestamp();
+    if (!cur.userId) upd.userId = user.uid;
+    await updateDoc(ref, upd);
+  } else {
+    const payload = {
+      userId: user.uid,
+      displayName,
+      baseCurrency,
+      accountStatus: 'active',
+      lastSeenAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (email) payload.email = email;
+    await setDoc(ref, payload);
+    state.directoryEntry = { id: user.uid, ...payload, accountStatus: 'active' };
+  }
+  notify();
+}
+
 // ---------- Real-Time Listeners (All 15 Android-Synced Collections) ----------
 
 function attachRealtimeListeners(uid) {
@@ -271,6 +420,62 @@ function attachRealtimeListeners(uid) {
   }
 }
 
+// ---------- Platform Listeners (Readable by Signed-In Users) ----------
+
+function attachPlatformListeners(uid) {
+  activeUnsubscribers.push(
+    onSnapshot(doc(db, 'userDirectory', uid), (snap) => {
+      state.directoryEntry = snap.exists() ? { id: snap.id, ...snap.data() } : state.directoryEntry;
+      notify();
+    }, () => {})
+  );
+
+  activeUnsubscribers.push(
+    onSnapshot(doc(db, 'systemConfig', 'main'), (snap) => {
+      state.systemConfig = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+      notify();
+    }, () => {})
+  );
+
+  activeUnsubscribers.push(
+    onSnapshot(collection(db, 'adminAnnouncements'), (snap) => {
+      state.announcements = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => Number(b.updatedAt?.toMillis?.() || 0) - Number(a.updatedAt?.toMillis?.() || 0));
+      notify();
+    }, () => {})
+  );
+}
+
+// ---------- Super Admin Listeners (Attached ONLY When Custom Claim Is Verified) ----------
+
+function attachAdminListeners() {
+  detachAdminListeners();
+  if (!state.isSuperAdmin) return;
+
+  adminUnsubscribers.push(
+    onSnapshot(collection(db, 'userDirectory'), (snap) => {
+      state.adminUsers = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => Number(b.lastSeenAt?.toMillis?.() || 0) - Number(a.lastSeenAt?.toMillis?.() || 0));
+      notify();
+    }, (err) => {
+      console.warn('Admin userDirectory listener error:', err?.code || err?.message);
+    })
+  );
+
+  adminUnsubscribers.push(
+    onSnapshot(collection(db, 'auditLogs'), (snap) => {
+      state.auditLogs = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => Number(b.createdAt?.toMillis?.() || 0) - Number(a.createdAt?.toMillis?.() || 0));
+      notify();
+    }, (err) => {
+      console.warn('Admin auditLogs listener error:', err?.code || err?.message);
+    })
+  );
+}
+
 // ---------- Profile & Preferences ----------
 
 export async function updateUserProfile(patch) {
@@ -304,6 +509,9 @@ export async function updateUserProfile(patch) {
   } else {
     merged.createdAt = serverTimestamp();
     await setDoc(ref, merged);
+  }
+  if (auth.currentUser) {
+    try { await syncUserDirectoryEntry(auth.currentUser); } catch {}
   }
 }
 
@@ -754,4 +962,136 @@ export async function deleteAllCloudUserData() {
     if (count > 0) await batch.commit();
   }
   pushToast('Cloud financial records cleared for your account.');
+}
+
+// ---------- Super Admin Actions (Server-Enforced by firestore.rules Custom Claim) ----------
+
+function requireSuperAdminClient() {
+  const user = auth.currentUser;
+  if (!user || !state.isSuperAdmin) {
+    throw new Error('Super Admin custom claim is required for this action.');
+  }
+  return user;
+}
+
+export async function writeAuditLog(action, target, summary) {
+  const user = requireSuperAdminClient();
+  const id = generateId('log');
+  const payload = {
+    actorUid: user.uid,
+    action: cleanStr(action, 64) || 'ADMIN_ACTION',
+    target: cleanStr(target, 160) || 'system',
+    summary: cleanStr(summary, 400) || 'Updated platform settings',
+    createdAt: serverTimestamp()
+  };
+  const email = cleanStr(user.email, 160);
+  if (email) payload.actorEmail = email;
+  await setDoc(doc(db, 'auditLogs', id), payload);
+}
+
+export async function saveSystemConfig(input) {
+  const user = requireSuperAdminClient();
+  const ref = doc(db, 'systemConfig', 'main');
+  const payload = {
+    maintenanceMode: Boolean(input.maintenanceMode),
+    maintenanceMessage: cleanStr(input.maintenanceMessage, 400) || 'System operational.',
+    allowNewSignups: input.allowNewSignups !== false,
+    minSupportedVersion: cleanStr(input.minSupportedVersion, 24) || '2.6.0',
+    defaultCurrency: normalizeCurrency(input.defaultCurrency || DEFAULT_BASE_CURRENCY),
+    updatedByUid: user.uid,
+    updatedAt: serverTimestamp()
+  };
+  const snap = await getDoc(ref);
+  if (snap.exists()) {
+    await updateDoc(ref, payload);
+  } else {
+    await setDoc(ref, payload);
+  }
+  await writeAuditLog(
+    'SYSTEM_CONFIG_UPDATE',
+    'systemConfig/main',
+    `maintenanceMode=${payload.maintenanceMode}, allowNewSignups=${payload.allowNewSignups}, minVer=${payload.minSupportedVersion}`
+  );
+}
+
+export async function saveAnnouncement(input, existingId = null) {
+  const user = requireSuperAdminClient();
+  const id = existingId && safeId(existingId) ? existingId : generateId('ann');
+  const ref = doc(db, 'adminAnnouncements', id);
+  const title = cleanStr(input.title, 100);
+  const body = cleanStr(input.body, 500);
+  if (!title || !body) throw new Error('Announcement title and message are required.');
+  const severity = ['info', 'warn', 'success'].includes(input.severity) ? input.severity : 'info';
+  const active = input.active !== false;
+
+  const snap = await getDoc(ref);
+  if (snap.exists()) {
+    await updateDoc(ref, {
+      title,
+      body,
+      severity,
+      active,
+      updatedAt: serverTimestamp()
+    });
+    await writeAuditLog('ANNOUNCEMENT_UPDATE', id, `Updated announcement: ${title} (active=${active})`);
+  } else {
+    await setDoc(ref, {
+      title,
+      body,
+      severity,
+      active,
+      createdByUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    await writeAuditLog('ANNOUNCEMENT_CREATE', id, `Created announcement: ${title}`);
+  }
+  return id;
+}
+
+export async function deleteAnnouncement(ann) {
+  requireSuperAdminClient();
+  if (!ann?.id || !safeId(ann.id)) return;
+  await deleteDoc(doc(db, 'adminAnnouncements', ann.id));
+  await writeAuditLog('ANNOUNCEMENT_DELETE', ann.id, `Deleted announcement: ${ann.title || ann.id}`);
+}
+
+export async function updateDirectoryUserStatus(targetUser, nextStatus, reason = '') {
+  const user = requireSuperAdminClient();
+  if (!targetUser?.id || !safeId(targetUser.id)) throw new Error('Invalid user record.');
+  if (targetUser.id === user.uid && nextStatus === 'suspended') {
+    throw new Error('You cannot suspend your own Super Admin account.');
+  }
+  const status = nextStatus === 'suspended' ? 'suspended' : 'active';
+  const upd = {
+    accountStatus: status,
+    updatedAt: serverTimestamp()
+  };
+  const cleanReason = cleanStr(reason, 240);
+  upd.suspendedReason = status === 'suspended' ? (cleanReason || 'Suspended by administrator') : '';
+  await updateDoc(doc(db, 'userDirectory', targetUser.id), upd);
+  await writeAuditLog(
+    status === 'suspended' ? 'USER_SUSPEND' : 'USER_REACTIVATE',
+    targetUser.id,
+    `${status === 'suspended' ? 'Suspended' : 'Reactivated'} ${targetUser.email || targetUser.displayName || targetUser.id}`
+  );
+}
+
+export async function updateDirectoryUserRoleNote(targetUser, roleNote) {
+  requireSuperAdminClient();
+  if (!targetUser?.id || !safeId(targetUser.id)) throw new Error('Invalid user record.');
+  const note = cleanStr(roleNote, 60) || '';
+  await updateDoc(doc(db, 'userDirectory', targetUser.id), {
+    roleNote: note,
+    updatedAt: serverTimestamp()
+  });
+  await writeAuditLog('USER_NOTE_UPDATE', targetUser.id, `Updated admin label for ${targetUser.email || targetUser.id}`);
+}
+
+export async function deleteDirectoryUser(targetUser) {
+  const user = requireSuperAdminClient();
+  if (!targetUser?.id || !safeId(targetUser.id)) return;
+  if (targetUser.id === user.uid) throw new Error('You cannot remove your own directory entry.');
+  await deleteDoc(doc(db, 'userDirectory', targetUser.id));
+  await writeAuditLog('USER_DIRECTORY_DELETE', targetUser.id, `Removed directory metadata for ${targetUser.email || targetUser.id}`);
 }
