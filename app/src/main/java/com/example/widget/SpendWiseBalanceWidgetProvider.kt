@@ -12,6 +12,7 @@ import com.example.R
 import com.example.data.currency.CurrencyManager
 import com.example.data.local.PreferencesStore
 import com.example.data.local.SpendWiseDatabase
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.DEFAULT_PROFILE_ID
 import com.example.data.model.LedgerCalculator
 import com.example.data.model.TransactionType
@@ -76,7 +77,7 @@ class SpendWiseBalanceWidgetProvider : AppWidgetProvider() {
                 spentText = "Offline ledger ready"
             } else {
                 val userProfile = dao.getProfile(activeUserId)
-                val baseCurrency = userProfile?.baseCurrency ?: "USD"
+                val baseCurrency = userProfile?.baseCurrency ?: DEFAULT_BASE_CURRENCY
                 val financeProfile = if (activeProfileId == "all") {
                     null
                 } else {

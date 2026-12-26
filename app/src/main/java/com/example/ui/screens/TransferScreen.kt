@@ -110,8 +110,8 @@ fun TransferScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val fromCurrency = fromSummary?.account?.currency ?: "USD"
-    val toCurrency = toSummary?.account?.currency ?: "USD"
+    val fromCurrency = fromSummary?.account?.currency ?: "LKR"
+    val toCurrency = toSummary?.account?.currency ?: "LKR"
     val crossCurrency = fromSummary != null && toSummary != null && !fromCurrency.equals(toCurrency, ignoreCase = true)
 
     LaunchedEffect(fromCurrency, toCurrency) {

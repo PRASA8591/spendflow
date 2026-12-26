@@ -1,6 +1,8 @@
 package com.example.notifications.reader
 
 import com.example.data.local.BankParserTemplateEntity
+import com.example.data.local.NotificationSourceConfigEntity
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.TransactionType
 import java.text.SimpleDateFormat
@@ -13,12 +15,43 @@ enum class ConfidenceLevel(val label: String) {
     IGNORED("Ignored")
 }
 
+enum class NotificationRecognitionStatus(val label: String, val isSuccess: Boolean = false) {
+    NOTIFICATION_ACCESS_DISABLED("Notification Access Disabled"),
+    UNSUPPORTED_APPLICATION("Unsupported Application"),
+    SOURCE_NOT_CONFIGURED("Source Not Configured"),
+    NO_FINANCIAL_TRANSACTION_DETECTED("No Financial Transaction Detected"),
+    AMOUNT_NOT_FOUND("Amount Not Found"),
+    AMBIGUOUS_TRANSACTION("Ambiguous Transaction"),
+    DUPLICATE_NOTIFICATION("Duplicate Notification"),
+    ADDED_TO_REVIEW("Successfully Added to Review", isSuccess = true),
+    AUTO_SAVED("Auto-Saved to Ledger", isSuccess = true)
+}
+
+data class NotificationRecognitionDiagnostic(
+    val status: NotificationRecognitionStatus,
+    val sourcePackage: String,
+    val sourceName: String,
+    val sourceMatched: Boolean,
+    val accountMatched: Boolean,
+    val linkedAccountName: String = "",
+    val transactionDetected: Boolean,
+    val amountExtracted: Double? = null,
+    val currency: String = "",
+    val transactionType: String = "",
+    val isDuplicate: Boolean = false,
+    val reviewStatus: String = "",
+    val failureReason: String = "",
+    val parserSummary: String = "",
+    val parsedResult: ParsedNotificationResult? = null
+)
+
 data class ParsedNotificationResult(
     val isTransaction: Boolean,
     val ignoreReason: String? = null,
+    val failureStatus: NotificationRecognitionStatus? = null,
     val type: TransactionType = TransactionType.EXPENSE,
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val merchant: String = "Unknown Merchant",
     val accountHint: String? = null,
     val suggestedCategoryId: String = "exp_other",
@@ -307,12 +340,234 @@ object TransactionNotificationParser {
         return baseCal.timeInMillis
     }
 
+    fun parseWithSourceConfig(
+        packageName: String,
+        sourceConfig: NotificationSourceConfigEntity?,
+        appDisplayName: String,
+        title: String,
+        body: String,
+        templates: List<BankParserTemplateEntity> = emptyList(),
+        timestampMillis: Long = System.currentTimeMillis(),
+        fallbackCurrency: String = DEFAULT_BASE_CURRENCY
+    ): ParsedNotificationResult {
+        val combinedRaw = listOf(title.trim(), body.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (combinedRaw.length < 6) {
+            return ParsedNotificationResult(
+                isTransaction = false,
+                ignoreReason = "Notification too short",
+                failureStatus = NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+            )
+        }
+        val lower = combinedRaw.lowercase(Locale.US)
+        val effectiveFallbackCurrency = sourceConfig?.expectedCurrency
+            ?.takeIf { SupportedCurrency.isSupported(it) }
+            ?: SupportedCurrency.fromCode(fallbackCurrency).code
+        val effectiveSourceName = sourceConfig?.displayName?.takeIf { it.isNotBlank() } ?: appDisplayName
+
+        // 1. Optional custom keyword gate on mapped source: if user set custom keywords, check if any match
+        val customKeywords = sourceConfig?.matchingKeywords
+            ?.split(',', ';', '\n')
+            ?.map { it.trim().lowercase(Locale.US) }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val keywordMatched = customKeywords.isEmpty() || customKeywords.any {
+            lower.contains(it) || packageName.lowercase(Locale.US).contains(it) ||
+                effectiveSourceName.lowercase(Locale.US).contains(it)
+        }
+
+        // 2. Always run strict OTP / promo / failed-alert rejection first
+        OTP_AND_SECURITY_KEYWORDS.firstOrNull { lower.contains(it) }?.let { kw ->
+            return ParsedNotificationResult(
+                isTransaction = false,
+                ignoreReason = "Security/OTP alert ignored ($kw)",
+                failureStatus = NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+            )
+        }
+        PROMO_KEYWORDS.firstOrNull { lower.contains(it) }?.let { kw ->
+            return ParsedNotificationResult(
+                isTransaction = false,
+                ignoreReason = "Promotional notification ignored ($kw)",
+                failureStatus = NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+            )
+        }
+        FAILED_OR_PENDING_KEYWORDS.firstOrNull { lower.contains(it) }?.let { kw ->
+            return ParsedNotificationResult(
+                isTransaction = false,
+                ignoreReason = "Failed/pending alert ignored ($kw)",
+                failureStatus = NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+            )
+        }
+
+        // 3. Base parse (flexible regex + currency + bank verb classification)
+        val baseParsed = parse(
+            packageName = packageName,
+            appDisplayName = effectiveSourceName,
+            title = title,
+            body = body,
+            timestampMillis = timestampMillis,
+            fallbackCurrency = effectiveFallbackCurrency
+        )
+
+        // 4. Optional custom amount pattern regex from Source Mapping
+        val customAmount = sourceConfig?.amountPattern?.takeIf { it.isNotBlank() }?.let { pattern ->
+            runCatching { Regex(pattern).find(combinedRaw) }.getOrNull()?.let { m ->
+                val rawNum = if (m.groupValues.size > 1 && m.groupValues[1].isNotBlank()) m.groupValues[1] else m.value
+                rawNum.replace(Regex("[^0-9.]"), "").toDoubleOrNull()
+            }
+        }?.takeIf { it > 0.0 && it <= 1_000_000_000.0 }
+
+        // 5. Optional custom type indicators (e.g., "debit:paid,spent;credit:received,deposited")
+        val customType = parseCustomTypeIndicators(sourceConfig?.typeIndicators.orEmpty(), lower)
+
+        // 6. Optional parser template keyword boost
+        val templateMatch = templates.firstOrNull { tpl ->
+            tpl.enabled && tpl.senderOrKeyword.isNotBlank() &&
+                lower.contains(tpl.senderOrKeyword.trim().lowercase(Locale.US))
+        } ?: sourceConfig?.parserTemplate?.takeIf { it.isNotBlank() }?.let { tplLabel ->
+            templates.firstOrNull { it.enabled && it.label.equals(tplLabel, ignoreCase = true) }
+        }
+
+        val resolvedAmount = customAmount ?: baseParsed.amount.takeIf { it > 0.0 }
+        if (resolvedAmount == null) {
+            if (templateMatch != null) {
+                val tplParsed = parseWithTemplates(
+                    rawText = combinedRaw,
+                    sourceLabel = effectiveSourceName,
+                    templates = listOf(templateMatch),
+                    timestampMillis = timestampMillis,
+                    fallbackCurrency = effectiveFallbackCurrency
+                )
+                if (tplParsed.isTransaction) return tplParsed
+            }
+            return baseParsed.copy(
+                failureStatus = if (hasTransactionVerb(lower)) {
+                    NotificationRecognitionStatus.AMOUNT_NOT_FOUND
+                } else {
+                    NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+                }
+            )
+        }
+
+        if (baseParsed.isTransaction) {
+            val boosted = if (keywordMatched && sourceConfig != null) {
+                (baseParsed.confidenceScore + 0.08f).coerceIn(0f, 0.99f)
+            } else baseParsed.confidenceScore
+            val finalType = customType ?: baseParsed.type
+            val finalLevel = scoreToLevel(boosted)
+            return baseParsed.copy(
+                type = finalType,
+                amount = resolvedAmount,
+                currency = if (baseParsed.currency.isNotBlank()) baseParsed.currency else effectiveFallbackCurrency,
+                confidenceScore = boosted,
+                confidenceLevel = finalLevel,
+                matchedTemplateLabel = baseParsed.matchedTemplateLabel ?: sourceConfig?.displayName
+            )
+        }
+
+        // Handle custom source rule or custom template rescue when standard parser missed verb/amount
+        if (templateMatch != null) {
+            val tplParsed = parseWithTemplates(
+                rawText = combinedRaw,
+                sourceLabel = effectiveSourceName,
+                templates = listOf(templateMatch),
+                timestampMillis = timestampMillis,
+                fallbackCurrency = effectiveFallbackCurrency
+            )
+            if (tplParsed.isTransaction) return tplParsed
+        }
+
+        if (customAmount != null && (customType != null || keywordMatched && sourceConfig != null)) {
+            val finalType = customType ?: inferTypeLoose(lower) ?: TransactionType.EXPENSE
+            val merchant = extractMerchant(combinedRaw, title, effectiveSourceName, finalType)
+            val (catId, catName) = inferCategory(finalType, merchant, lower)
+            val refId = extractReferenceId(combinedRaw)
+            val isAmbiguous = customType == null && !hasTransactionVerb(lower)
+            val score = if (isAmbiguous) 0.48f else 0.78f
+            val level = if (isAmbiguous) ConfidenceLevel.LOW else ConfidenceLevel.MEDIUM
+            return ParsedNotificationResult(
+                isTransaction = true,
+                failureStatus = if (isAmbiguous) NotificationRecognitionStatus.AMBIGUOUS_TRANSACTION else null,
+                type = finalType,
+                amount = customAmount,
+                currency = effectiveFallbackCurrency,
+                merchant = merchant,
+                accountHint = ACCOUNT_HINT_REGEX.find(combinedRaw)?.groupValues?.getOrNull(1)?.let { "A/C ••$it" },
+                suggestedCategoryId = catId,
+                suggestedCategoryName = catName,
+                paymentMethod = inferPaymentMethod(lower, effectiveSourceName),
+                confidenceScore = score,
+                confidenceLevel = level,
+                sanitizedSummary = "${if (finalType == TransactionType.INCOME) "Income" else "Expense"} • $merchant • Custom source rule",
+                timestampMillis = extractAlertDateMillis(combinedRaw, timestampMillis),
+                matchedTemplateLabel = sourceConfig?.displayName,
+                referenceId = refId
+            )
+        }
+
+        return baseParsed
+    }
+
+    private fun parseCustomTypeIndicators(raw: String, lowerBody: String): TransactionType? {
+        if (raw.isBlank()) return null
+        val lowerRaw = raw.lowercase(Locale.US)
+        val sections = lowerRaw.split(';', '\n')
+        var matchedDebit = false
+        var matchedCredit = false
+        for (section in sections) {
+            val trimmed = section.trim()
+            when {
+                trimmed.startsWith("debit:") || trimmed.startsWith("expense:") -> {
+                    val tokens = trimmed.substringAfter(':').split(',').map { it.trim() }.filter { it.isNotBlank() }
+                    if (tokens.any { lowerBody.contains(it) }) matchedDebit = true
+                }
+                trimmed.startsWith("credit:") || trimmed.startsWith("income:") -> {
+                    val tokens = trimmed.substringAfter(':').split(',').map { it.trim() }.filter { it.isNotBlank() }
+                    if (tokens.any { lowerBody.contains(it) }) matchedCredit = true
+                }
+            }
+        }
+        return when {
+            matchedCredit && !matchedDebit -> TransactionType.INCOME
+            matchedDebit && !matchedCredit -> TransactionType.EXPENSE
+            else -> null
+        }
+    }
+
+    private fun hasTransactionVerb(lower: String): Boolean {
+        val norm = lower
+            .replace("credit card", "card_instrument")
+            .replace("debit card", "card_instrument")
+        return INCOME_VERBS.any { norm.contains(it) } || EXPENSE_VERBS.any { norm.contains(it) }
+    }
+
+    private fun inferTypeLoose(lower: String): TransactionType? {
+        val norm = lower.replace("credit card", "card_instrument").replace("debit card", "card_instrument")
+        val inc = INCOME_VERBS.any { norm.contains(it) }
+        val exp = EXPENSE_VERBS.any { norm.contains(it) }
+        return when {
+            inc && !exp -> TransactionType.INCOME
+            exp && !inc -> TransactionType.EXPENSE
+            else -> null
+        }
+    }
+
+    private fun scoreToLevel(score: Float): ConfidenceLevel = when {
+        score >= 0.80f -> ConfidenceLevel.HIGH
+        score >= 0.55f -> ConfidenceLevel.MEDIUM
+        score >= 0.35f -> ConfidenceLevel.LOW
+        else -> ConfidenceLevel.IGNORED
+    }
+
     fun parseWithTemplates(
         rawText: String,
         sourceLabel: String = "Bank Alert",
         templates: List<BankParserTemplateEntity> = emptyList(),
         timestampMillis: Long = System.currentTimeMillis(),
-        fallbackCurrency: String = "USD"
+        fallbackCurrency: String = DEFAULT_BASE_CURRENCY
     ): ParsedNotificationResult {
         val cleaned = rawText.replace(Regex("\\s+"), " ").trim()
         if (cleaned.length < 6) {
@@ -399,7 +654,7 @@ object TransactionNotificationParser {
         title: String,
         body: String,
         timestampMillis: Long = System.currentTimeMillis(),
-        fallbackCurrency: String = "USD"
+        fallbackCurrency: String = DEFAULT_BASE_CURRENCY
     ): ParsedNotificationResult {
         val combinedRaw = listOf(title.trim(), body.trim())
             .filter { it.isNotBlank() }
@@ -448,11 +703,20 @@ object TransactionNotificationParser {
             fallbackCurrency = fallbackCurrency
         ) ?: return ParsedNotificationResult(
             isTransaction = false,
-            ignoreReason = "No valid monetary amount detected"
+            ignoreReason = "No valid monetary amount detected",
+            failureStatus = if (hasTransactionVerb(lower)) {
+                NotificationRecognitionStatus.AMOUNT_NOT_FOUND
+            } else {
+                NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+            }
         )
 
         if (amount <= 0.0 || amount > 1_000_000_000.0) {
-            return ParsedNotificationResult(isTransaction = false, ignoreReason = "Amount out of bounds")
+            return ParsedNotificationResult(
+                isTransaction = false,
+                ignoreReason = "Amount out of bounds",
+                failureStatus = NotificationRecognitionStatus.AMOUNT_NOT_FOUND
+            )
         }
 
         // 6. Classify Income vs Expense safely (handle "credit card" without misclassifying as income!)
@@ -467,7 +731,10 @@ object TransactionNotificationParser {
         if (!hasIncomeVerb && !hasExpenseVerb) {
             return ParsedNotificationResult(
                 isTransaction = false,
-                ignoreReason = "No completed transaction confirmation verb"
+                ignoreReason = "No completed transaction confirmation verb",
+                failureStatus = NotificationRecognitionStatus.AMBIGUOUS_TRANSACTION,
+                amount = amount,
+                currency = detectedCurrency
             )
         }
 

@@ -15,10 +15,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.math.BigDecimal
-import java.math.RoundingMode
-import java.text.NumberFormat
-import java.util.Currency
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -42,6 +38,8 @@ class CurrencyManager(
     private val preferencesStore: PreferencesStore,
     scope: CoroutineScope
 ) {
+    private val conversionService = CurrencyConversionService()
+
     private val defaultRates: Map<String, Double> =
         SupportedCurrency.entries.associate { it.code to it.fallbackRatePerUsd }
 
@@ -170,46 +168,38 @@ class CurrencyManager(
         )
     }
 
-    fun getExchangeRate(fromCurrency: String, toCurrency: String): ExchangeRateQuote {
-        val from = SupportedCurrency.fromCode(fromCurrency).code
-        val to = SupportedCurrency.fromCode(toCurrency).code
-        val snap = _ratesState.value
-        if (from == to) {
-            return ExchangeRateQuote(
-                rate = 1.0,
-                updatedAtMillis = snap.updatedAtMillis,
-                isManual = false,
-                isLive = snap.isLive
-            )
-        }
-        val fromRate = snap.ratesPerUsd[from] ?: SupportedCurrency.fromCode(from).fallbackRatePerUsd
-        val toRate = snap.ratesPerUsd[to] ?: SupportedCurrency.fromCode(to).fallbackRatePerUsd
-        val rate = if (fromRate > 0.0) toRate / fromRate else 1.0
-        val isManual = snap.manualRatesPerUsd.containsKey(from) || snap.manualRatesPerUsd.containsKey(to)
-        return ExchangeRateQuote(
-            rate = rate,
-            updatedAtMillis = snap.updatedAtMillis,
-            isManual = isManual,
-            isLive = snap.isLive
-        )
-    }
+    fun getExchangeRate(fromCurrency: String, toCurrency: String): ExchangeRateQuote =
+        conversionService.getQuote(fromCurrency, toCurrency, _ratesState.value)
 
-    fun convert(amount: Double, fromCurrency: String, toCurrency: String): Double {
-        if (fromCurrency.equals(toCurrency, ignoreCase = true)) return amount
-        val rates = _ratesState.value.ratesPerUsd
-        val fromCur = SupportedCurrency.fromCode(fromCurrency)
-        val toCur = SupportedCurrency.fromCode(toCurrency)
-        val fromRate = rates[fromCur.code] ?: fromCur.fallbackRatePerUsd
-        val toRate = rates[toCur.code] ?: toCur.fallbackRatePerUsd
-        if (fromRate <= 0.0) return amount
-        val raw = (amount / fromRate) * toRate
-        return roundCurrency(raw, toCur.decimals)
-    }
+    fun convertDetailed(amount: Double, fromCurrency: String, toCurrency: String): ConversionResult =
+        conversionService.convertDetailed(amount, fromCurrency, toCurrency, _ratesState.value)
+
+    fun convert(amount: Double, fromCurrency: String, toCurrency: String): Double =
+        convertDetailed(amount, fromCurrency, toCurrency).convertedAmount
 
     /**
      * Resolves an amount for historical reporting without silently recalculating historical records
      * that were captured under the same [targetBaseCurrency].
      */
+    fun resolveHistoricalDetailed(
+        originalAmount: Double,
+        originalCurrency: String,
+        storedExchangeRate: Double,
+        storedConvertedAmount: Double,
+        storedBaseCurrency: String,
+        targetBaseCurrency: String,
+        storedRateTimestampMillis: Long = 0L
+    ): ConversionResult = conversionService.resolveHistoricalDetailed(
+        originalAmount = originalAmount,
+        originalCurrency = originalCurrency,
+        storedExchangeRate = storedExchangeRate,
+        storedConvertedAmount = storedConvertedAmount,
+        storedBaseCurrency = storedBaseCurrency,
+        storedRateTimestampMillis = storedRateTimestampMillis,
+        targetBaseCurrency = targetBaseCurrency,
+        snapshot = _ratesState.value
+    )
+
     fun resolveHistoricalAmount(
         originalAmount: Double,
         originalCurrency: String,
@@ -217,51 +207,23 @@ class CurrencyManager(
         storedConvertedAmount: Double,
         storedBaseCurrency: String,
         targetBaseCurrency: String
-    ): Double {
-        if (originalCurrency.equals(targetBaseCurrency, ignoreCase = true)) {
-            return originalAmount
-        }
-        if (storedBaseCurrency.equals(targetBaseCurrency, ignoreCase = true)) {
-            if (storedConvertedAmount > 0.0) return storedConvertedAmount
-            if (storedExchangeRate > 0.0) {
-                return roundCurrency(
-                    originalAmount * storedExchangeRate,
-                    SupportedCurrency.fromCode(targetBaseCurrency).decimals
-                )
-            }
-        }
-        return convert(originalAmount, originalCurrency, targetBaseCurrency)
-    }
+    ): Double = resolveHistoricalDetailed(
+        originalAmount = originalAmount,
+        originalCurrency = originalCurrency,
+        storedExchangeRate = storedExchangeRate,
+        storedConvertedAmount = storedConvertedAmount,
+        storedBaseCurrency = storedBaseCurrency,
+        targetBaseCurrency = targetBaseCurrency
+    ).convertedAmount
 
-    fun format(amount: Double, currencyCode: String, locale: Locale = Locale.getDefault()): String {
-        val cur = SupportedCurrency.fromCode(currencyCode)
-        return try {
-            val cacheKey = "${cur.code}_${locale.toLanguageTag()}"
-            val map = formatterCache.get()!!
-            val formatter = map.getOrPut(cacheKey) {
-                NumberFormat.getCurrencyInstance(locale).apply {
-                    currency = Currency.getInstance(cur.code)
-                    maximumFractionDigits = cur.decimals
-                    minimumFractionDigits = cur.decimals
-                }
-            }
-            formatter.format(amount)
-        } catch (_: Exception) {
-            val pattern = "%.${cur.decimals}f"
-            "${cur.symbol} ${pattern.format(locale, amount)}"
-        }
-    }
+    fun format(amount: Double, currencyCode: String, locale: Locale = Locale.US): String =
+        CurrencyFormatter.format(amount, currencyCode, locale)
 
-    fun formatCompact(amount: Double, currencyCode: String): String {
-        val symbol = SupportedCurrency.fromCode(currencyCode).symbol
-        val absVal = kotlin.math.abs(amount)
-        val sign = if (amount < 0) "-" else ""
-        return when {
-            absVal >= 1_000_000 -> "$sign$symbol${"%.1fM".format(absVal / 1_000_000.0)}"
-            absVal >= 1_000 -> "$sign$symbol${"%.1fK".format(absVal / 1_000.0)}"
-            else -> format(amount, currencyCode)
-        }
-    }
+    fun formatCompact(amount: Double, currencyCode: String): String =
+        CurrencyFormatter.formatCompact(amount, currencyCode, Locale.US)
+
+    fun formatSigned(amount: Double, currencyCode: String, locale: Locale = Locale.US): String =
+        CurrencyFormatter.formatSigned(amount, currencyCode, locale)
 
     private fun parseRatesJson(raw: String): Map<String, Double> {
         return try {
@@ -285,13 +247,7 @@ class CurrencyManager(
                 .build()
         }
 
-        private val formatterCache = object : ThreadLocal<MutableMap<String, NumberFormat>>() {
-            override fun initialValue(): MutableMap<String, NumberFormat> = HashMap(16)
-        }
-
-        fun roundCurrency(value: Double, decimals: Int = 2): Double {
-            if (value.isNaN() || value.isInfinite()) return 0.0
-            return BigDecimal.valueOf(value).setScale(decimals, RoundingMode.HALF_UP).toDouble()
-        }
+        fun roundCurrency(value: Double, decimals: Int = 2): Double =
+            CurrencyFormatter.round(value, decimals)
     }
 }

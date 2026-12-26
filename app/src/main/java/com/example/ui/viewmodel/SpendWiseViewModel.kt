@@ -52,6 +52,10 @@ import com.example.data.model.RecurrenceFrequency
 import com.example.data.model.SubscriptionStatus
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.SyncOpStatus
+import com.example.data.local.SanitizedReaderDiagnostics
+import com.example.data.model.FinancialIntelligenceEngine
+import com.example.data.model.RecurringCandidate
+import com.example.data.model.SpendingPatternInsight
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransactionType
 import com.example.data.ocr.ParsedReceiptData
@@ -68,6 +72,7 @@ import com.example.data.remote.SyncState
 import com.example.data.security.PinSecurityHelper
 import com.example.notifications.reader.DetectedTransactionRepository
 import com.example.notifications.reader.DetectionOutcome
+import com.example.notifications.reader.NotificationRecognitionDiagnostic
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -117,7 +122,7 @@ data class BudgetProgressUi(
 
 @Immutable
 data class DashboardMetrics(
-    val baseCurrency: String = "USD",
+    val baseCurrency: String = "LKR",
     val totalBalance: Double = 0.0,
     val totalIncome: Double = 0.0,
     val totalExpenses: Double = 0.0,
@@ -293,6 +298,44 @@ class SpendWiseViewModel(
 
     val notificationSources: StateFlow<List<NotificationSourceConfigEntity>> = repository.observeNotificationSources(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val readerDiagnostics: StateFlow<SanitizedReaderDiagnostics> = preferencesStore.notificationDiagnostics
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SanitizedReaderDiagnostics())
+
+    private val _lastDiagnosticTestResult = MutableStateFlow<NotificationRecognitionDiagnostic?>(null)
+    val lastDiagnosticTestResult: StateFlow<NotificationRecognitionDiagnostic?> = _lastDiagnosticTestResult.asStateFlow()
+
+    val recurringCandidates: StateFlow<List<RecurringCandidate>> = combine(
+        transactions,
+        recurringTransactions
+    ) { txs, existing ->
+        FinancialIntelligenceEngine.detectRecurringCandidates(
+            transactions = txs,
+            existingRecurringNotes = existing.mapNotNull { it.note }.toSet()
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val spendingInsights: StateFlow<List<SpendingPatternInsight>> = combine(
+        transactions,
+        profile,
+        currencyManager.ratesState
+    ) { txs, prof, _ ->
+        val base = SupportedCurrency.fromCode(prof?.baseCurrency).code
+        FinancialIntelligenceEngine.computeSpendingPatternInsights(
+            transactions = txs,
+            baseCurrency = base,
+            convertToBase = { tx ->
+                currencyManager.resolveHistoricalAmount(
+                    originalAmount = tx.amount,
+                    originalCurrency = tx.currency,
+                    storedExchangeRate = tx.exchangeRate,
+                    storedConvertedAmount = tx.convertedAmount,
+                    storedBaseCurrency = tx.baseCurrency,
+                    targetBaseCurrency = base
+                )
+            }
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val allCategories: StateFlow<List<CategoryItem>> = customCategories
         .combine(MutableStateFlow(DefaultCategories.allDefaults)) { custom, defaults ->
@@ -1632,6 +1675,8 @@ class SpendWiseViewModel(
         type: TransactionType? = null,
         amount: Double? = null,
         merchantNote: String? = null,
+        currency: String? = null,
+        transactionDateMillis: Long? = null,
         onDone: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -1643,7 +1688,9 @@ class SpendWiseViewModel(
                 categoryName = categoryName,
                 type = type,
                 amount = amount,
-                merchantNote = merchantNote
+                currency = currency,
+                merchantNote = merchantNote,
+                transactionDateMillis = transactionDateMillis
             ).fold(
                 onSuccess = {
                     _events.emit("Transaction approved & added to ledger")
@@ -1763,8 +1810,124 @@ class SpendWiseViewModel(
     fun wipeLocalBankReaderData() {
         viewModelScope.launch {
             detectedTxRepository.wipeLocalBankReaderData(currentUserId)
+            preferencesStore.clearSanitizedDiagnostics()
+            _lastDiagnosticTestResult.value = null
             _events.emit("Cleared all locally parsed bank reader entries")
         }
+    }
+
+    fun saveNotificationSourceFull(source: NotificationSourceConfigEntity) {
+        viewModelScope.launch {
+            detectedTxRepository.saveNotificationSource(source.copy(userId = currentUserId))
+            _events.emit("Saved source mapping '${source.displayName}'")
+        }
+    }
+
+    fun deleteNotificationSourceMapping(sourceId: String) {
+        viewModelScope.launch {
+            detectedTxRepository.deleteNotificationSource(sourceId)
+            _events.emit("Source mapping removed")
+        }
+    }
+
+    fun runReaderDiagnosticTest(
+        packageName: String,
+        title: String,
+        body: String,
+        listenerEnabled: Boolean
+    ) {
+        viewModelScope.launch {
+            val baseCur = SupportedCurrency.fromCode(profile.value?.baseCurrency).code
+            val diag = detectedTxRepository.analyzeDiagnosticTest(
+                userId = currentUserId,
+                packageName = packageName,
+                title = title,
+                body = body,
+                listenerAccessEnabled = listenerEnabled,
+                fallbackCurrency = baseCur,
+                requireAccessForLive = false
+            )
+            _lastDiagnosticTestResult.value = diag
+        }
+    }
+
+    fun clearReaderDiagnostics() {
+        viewModelScope.launch {
+            preferencesStore.clearSanitizedDiagnostics()
+            _lastDiagnosticTestResult.value = null
+            _events.emit("Cleared sanitized diagnostic logs")
+        }
+    }
+
+    fun exportReviewHistoryCsv(context: Context) {
+        viewModelScope.launch {
+            runCatching {
+                val csv = detectedTxRepository.exportReviewHistoryCsv(currentUserId)
+                val cacheDir = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                val file = java.io.File(cacheDir, "spendflow_review_history.csv")
+                file.writeText(csv, Charsets.UTF_8)
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Export Review History").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                _events.emit(it.localizedMessage ?: "Could not export review history")
+            }
+        }
+    }
+
+    fun recordReconciliationAdjustment(
+        accountId: String,
+        currency: String,
+        difference: Double,
+        statementBalance: Double
+    ) {
+        if (kotlin.math.abs(difference) < 0.01) return
+        viewModelScope.launch {
+            val isIncrease = difference >= 0.0
+            val adjType = if (isIncrease) TransactionType.INCOME else TransactionType.EXPENSE
+            val adjAmount = kotlin.math.abs(difference)
+            repository.saveTransaction(
+                userId = currentUserId,
+                existingId = null,
+                type = adjType,
+                amount = adjAmount,
+                currency = currency,
+                categoryId = if (isIncrease) "inc_other" else "exp_other",
+                categoryName = if (isIncrease) "Reconciliation Adjustment" else "Reconciliation Adjustment",
+                note = "Balance reconciliation to statement (${com.example.data.currency.CurrencyFormatter.format(statementBalance, currency)})",
+                paymentMethod = "Adjustment",
+                receiptUri = null,
+                transactionDateMillis = System.currentTimeMillis(),
+                accountId = accountId
+            ).fold(
+                onSuccess = { _events.emit("Reconciliation adjustment saved") },
+                onFailure = { _events.emit(it.localizedMessage ?: "Failed to record adjustment") }
+            )
+        }
+    }
+
+    fun confirmRecurringCandidate(candidate: RecurringCandidate) {
+        saveRecurringRule(
+            existingId = null,
+            type = candidate.type,
+            amount = candidate.estimatedAmount,
+            currency = candidate.currency,
+            accountId = candidate.accountId,
+            categoryId = candidate.categoryId,
+            categoryName = candidate.categoryName,
+            note = candidate.label,
+            frequency = candidate.suggestedFrequency,
+            nextDueDateMillis = candidate.nextSuggestedDueMillis,
+            intervalDays = candidate.detectedIntervalDays
+        )
     }
 
     fun retryFailedSync() {

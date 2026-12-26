@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.flow.first
 import com.example.data.currency.CurrencyManager
 import com.example.data.local.BankParserTemplateEntity
 import com.example.data.local.BudgetEntity
@@ -35,6 +36,7 @@ import com.example.data.model.BudgetDto
 import com.example.data.model.BudgetPeriod
 import com.example.data.model.CategoryDto
 import com.example.data.model.DEFAULT_ACCOUNT_ID
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.ExchangeRateDto
 import com.example.data.model.FinancialAccountDto
 import com.example.data.model.NotificationSettingsDto
@@ -181,7 +183,7 @@ class SpendWiseRepository(
                 displayName = user.displayName?.takeIf { it.isNotBlank() } ?: "PrasaTek SpendFlow User",
                 email = user.email,
                 photoUrl = user.photoUrl?.toString(),
-                baseCurrency = "USD",
+                baseCurrency = DEFAULT_BASE_CURRENCY,
                 language = "en",
                 themeMode = ThemeMode.SYSTEM.value,
                 budgetWarningPercent = 80,
@@ -190,6 +192,7 @@ class SpendWiseRepository(
                 clientUpdatedAtMillis = now
             )
             dao.upsertProfile(profile)
+            preferencesStore.markLkrDefaultMigrated()
             dao.upsertPendingSyncOp(
                 PendingSyncOpEntity(
                     opKey = "profile:main",
@@ -200,11 +203,36 @@ class SpendWiseRepository(
                     queuedAtMillis = now
                 )
             )
+        } else {
+            val explicitlySet = preferencesStore.baseCurrencyExplicitlySet.first()
+            val alreadyMigrated = preferencesStore.lkrDefaultMigrated.first()
+            if (!explicitlySet && !alreadyMigrated) {
+                if (!existing.baseCurrency.equals(DEFAULT_BASE_CURRENCY, ignoreCase = true)) {
+                    val migratedProfile = existing.copy(
+                        baseCurrency = DEFAULT_BASE_CURRENCY,
+                        syncStatus = SyncStatus.PENDING_UPDATE.value,
+                        clientUpdatedAtMillis = now
+                    )
+                    dao.upsertProfile(migratedProfile)
+                    dao.upsertPendingSyncOp(
+                        PendingSyncOpEntity(
+                            opKey = "profile:main",
+                            userId = user.uid,
+                            collectionName = "profile",
+                            documentId = "main",
+                            operation = "UPDATE",
+                            queuedAtMillis = now
+                        )
+                    )
+                }
+                preferencesStore.markLkrDefaultMigrated()
+            }
         }
 
+        val resolvedBaseCurrency = dao.getProfile(user.uid)?.baseCurrency ?: DEFAULT_BASE_CURRENCY
         upgrades.ensureDefaultFinanceProfile(
             userId = user.uid,
-            defaultCurrency = existing?.baseCurrency ?: "USD"
+            defaultCurrency = resolvedBaseCurrency
         )
         ensureDefaultAccountExists(user.uid)
         ensureDefaultNotificationSettings(user.uid)
@@ -1810,6 +1838,9 @@ class SpendWiseRepository(
                 clientUpdatedAtMillis = now
             )
             dao.upsertProfile(updated)
+            if (baseCurrency != null) {
+                preferencesStore.markBaseCurrencyExplicitlySet()
+            }
             themeMode?.let { preferencesStore.setThemeMode(it) }
             dao.upsertPendingSyncOp(
                 PendingSyncOpEntity(

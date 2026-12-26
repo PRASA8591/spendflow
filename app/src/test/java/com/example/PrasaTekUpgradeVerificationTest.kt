@@ -72,7 +72,8 @@ class PrasaTekUpgradeVerificationTest {
                 SpendWiseDatabase.MIGRATION_1_2,
                 SpendWiseDatabase.MIGRATION_2_3,
                 SpendWiseDatabase.MIGRATION_3_4,
-                SpendWiseDatabase.MIGRATION_4_5
+                SpendWiseDatabase.MIGRATION_4_5,
+                SpendWiseDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -216,7 +217,8 @@ class PrasaTekUpgradeVerificationTest {
                     SpendWiseDatabase.MIGRATION_1_2,
                     SpendWiseDatabase.MIGRATION_2_3,
                     SpendWiseDatabase.MIGRATION_3_4,
-                    SpendWiseDatabase.MIGRATION_4_5
+                    SpendWiseDatabase.MIGRATION_4_5,
+                SpendWiseDatabase.MIGRATION_5_6
                 )
                 .allowMainThreadQueries()
                 .build()
@@ -463,7 +465,7 @@ class PrasaTekUpgradeVerificationTest {
         val createMap = legacyTx.toCreateMap()
         assertEquals(1.0, createMap["exchangeRate"] as Double, 0.001)
         assertEquals(0.0, createMap["convertedAmount"] as Double, 0.001)
-        assertEquals("USD", createMap["currency"])
+        assertEquals("LKR", createMap["currency"])
         assertEquals(DEFAULT_PROFILE_ID, createMap["profileId"])
         assertEquals(1L, createMap["transactionDateMillis"])
         assertEquals(1L, createMap["clientUpdatedAtMillis"])

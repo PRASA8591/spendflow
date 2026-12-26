@@ -5,8 +5,10 @@ import android.content.pm.PackageManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.R
+import com.example.data.currency.CurrencyFormatter
 import com.example.data.currency.CurrencyManager
 import com.example.data.local.PreferencesStore
+import com.example.data.local.SanitizedReaderDiagnostics
 import com.example.data.local.SpendWiseDatabase
 import com.example.data.model.SupportedCurrency
 import com.example.data.remote.NetworkMonitor
@@ -20,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure filter helper so unit & Robolectric tests can verify OS notification noise,
@@ -90,11 +93,37 @@ object NotificationListenerFilter {
  * Opt-in Play-policy compliant Android NotificationListenerService.
  * Only inspects posted notifications when explicitly enabled by the user in Android
  * Notification Access Settings AND Smart Bank Reader is turned on.
- * Raw notification content never leaves the device, is never logged, and never sent to Firestore or AI.
+ *
+ * Processing runs strictly off the main thread. Raw notification content never leaves the device,
+ * is never written to diagnostic logs, and is never sent to Firestore or AI.
  */
 class SpendFlowNotificationListenerService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Bounded in-memory signature tracker for notification updates (key -> sanitized hash)
+    private val activeNotificationSignatures = ConcurrentHashMap<String, Int>()
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        val appCtx = applicationContext
+        serviceScope.launch {
+            runCatching { PreferencesStore(appCtx).setListenerConnected(true) }
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        val appCtx = applicationContext
+        serviceScope.launch {
+            runCatching { PreferencesStore(appCtx).setListenerConnected(false) }
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val key = sbn?.key ?: return
+        activeNotificationSignatures.remove(key)
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val posted = sbn ?: return
@@ -122,6 +151,17 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
             return
         }
 
+        // Skip identical re-posted updates on the same notification key
+        val notifKey = posted.key.orEmpty().ifBlank { "${posted.packageName}|${posted.id}|${posted.postTime}" }
+        val payloadHash = (title + "|" + body).hashCode()
+        if (activeNotificationSignatures[notifKey] == payloadHash) {
+            return
+        }
+        if (activeNotificationSignatures.size > 256) {
+            activeNotificationSignatures.clear()
+        }
+        activeNotificationSignatures[notifKey] = payloadHash
+
         val appCtx = applicationContext
         val postedAtMillis = posted.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
         val sourcePkg = posted.packageName
@@ -140,34 +180,71 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
                 if (!settings.smartDetectionEnabled) return@launch
 
                 val sourceConfig = dao.getNotificationSourceById("$activeUid|$sourcePkg")
-                if (sourceConfig != null && !sourceConfig.enabled) return@launch
+                    ?: dao.getNotificationSourceByPackage(activeUid, sourcePkg)
+                val resolvedSourceName = sourceConfig?.displayName?.ifBlank { appLabel } ?: appLabel
+                val sourceMatched = sourceConfig != null && sourceConfig.enabled
+
+                if (sourceConfig != null && !sourceConfig.enabled) {
+                    prefs.saveSanitizedDiagnostics(
+                        SanitizedReaderDiagnostics(
+                            listenerConnected = true,
+                            lastReceivedAtMillis = postedAtMillis,
+                            lastAppPackage = sourcePkg,
+                            lastSourceName = resolvedSourceName,
+                            sourceMatched = false,
+                            accountMatched = false,
+                            transactionDetected = false,
+                            lastStatus = NotificationRecognitionStatus.UNSUPPORTED_APPLICATION.label,
+                            lastParserResult = "Source disabled by user",
+                            lastFailureReason = "Source is disabled in Notification Source Mapping"
+                        )
+                    )
+                    return@launch
+                }
 
                 val profile = dao.getProfile(activeUid)
                 val fallbackCurrency = SupportedCurrency.fromCode(profile?.baseCurrency).code
-
                 val templates = dao.getEnabledBankParserTemplatesSync(activeUid)
-                val baseParsed = TransactionNotificationParser.parse(
+
+                val parsed = TransactionNotificationParser.parseWithSourceConfig(
                     packageName = sourcePkg,
-                    appDisplayName = appLabel,
+                    sourceConfig = sourceConfig,
+                    appDisplayName = resolvedSourceName,
                     title = title,
                     body = body,
+                    templates = templates,
                     timestampMillis = postedAtMillis,
                     fallbackCurrency = fallbackCurrency
                 )
-                val finalParsed = if (baseParsed.isTransaction) {
-                    baseParsed
-                } else {
-                    val combinedText = listOf(title.trim(), body.trim()).filter { it.isNotBlank() }.joinToString(" ")
-                    TransactionNotificationParser.parseWithTemplates(
-                        rawText = combinedText,
-                        sourceLabel = appLabel,
-                        templates = templates,
-                        timestampMillis = postedAtMillis,
-                        fallbackCurrency = fallbackCurrency
-                    )
-                }
 
-                if (!finalParsed.isTransaction) return@launch
+                if (!parsed.isTransaction) {
+                    val failStatus = parsed.failureStatus
+                        ?: if (sourceConfig == null && NotificationSourceCatalog.defaultSources.none { it.packageName == sourcePkg }) {
+                            NotificationRecognitionStatus.SOURCE_NOT_CONFIGURED
+                        } else {
+                            NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+                        }
+                    // Only overwrite diagnostics for configured/known financial sources so chat apps don't drown bank diagnostics
+                    if (sourceMatched || NotificationSourceCatalog.financialPackageHints.any { sourcePkg.lowercase().contains(it) }) {
+                        prefs.saveSanitizedDiagnostics(
+                            SanitizedReaderDiagnostics(
+                                listenerConnected = true,
+                                lastReceivedAtMillis = postedAtMillis,
+                                lastAppPackage = sourcePkg,
+                                lastSourceName = resolvedSourceName,
+                                sourceMatched = sourceMatched,
+                                accountMatched = false,
+                                transactionDetected = false,
+                                amountExtracted = if (parsed.amount > 0.0) parsed.amount.toString() else "",
+                                currency = parsed.currency,
+                                lastStatus = failStatus.label,
+                                lastParserResult = failStatus.label,
+                                lastFailureReason = parsed.ignoreReason ?: failStatus.label
+                            )
+                        )
+                    }
+                    return@launch
+                }
 
                 val networkMonitor = NetworkMonitor(appCtx)
                 val currencyManager = CurrencyManager(prefs, serviceScope)
@@ -188,13 +265,51 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
                     appContext = appCtx
                 )
                 try {
-                    detectedRepo.processParsedNotification(
+                    // Always route real notifications to Review so users verify account, amount, currency & date
+                    val result = detectedRepo.processParsedNotification(
                         userId = activeUid,
                         sourcePackage = sourcePkg,
-                        sourceAppName = appLabel,
-                        parsed = finalParsed,
+                        sourceAppName = resolvedSourceName,
+                        parsed = parsed,
                         respectSettingsGate = true,
-                        forcePendingReview = false
+                        forcePendingReview = true,
+                        notificationKey = notifKey
+                    )
+                    val linkedAccId = result.detectedId?.let { dao.getDetectedTransactionById(it)?.suggestedAccountId }
+                        ?: sourceConfig?.defaultAccountId
+                    val linkedAccName = linkedAccId?.let { dao.getAccountById(it)?.name }.orEmpty()
+
+                    val isDup = result.outcome == DetectionOutcome.DUPLICATE_SKIPPED
+                    val statusLabel = when (result.outcome) {
+                        DetectionOutcome.QUEUED_FOR_REVIEW -> NotificationRecognitionStatus.ADDED_TO_REVIEW.label
+                        DetectionOutcome.AUTO_SAVED -> NotificationRecognitionStatus.AUTO_SAVED.label
+                        DetectionOutcome.DUPLICATE_SKIPPED -> NotificationRecognitionStatus.DUPLICATE_NOTIFICATION.label
+                        DetectionOutcome.IGNORED -> NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED.label
+                    }
+                    prefs.saveSanitizedDiagnostics(
+                        SanitizedReaderDiagnostics(
+                            listenerConnected = true,
+                            lastReceivedAtMillis = postedAtMillis,
+                            lastAppPackage = sourcePkg,
+                            lastSourceName = resolvedSourceName,
+                            sourceMatched = sourceMatched,
+                            accountMatched = linkedAccName.isNotBlank(),
+                            transactionDetected = true,
+                            amountExtracted = CurrencyFormatter.format(parsed.amount, parsed.currency),
+                            transactionType = parsed.type.label,
+                            currency = parsed.currency,
+                            duplicateDetected = isDup,
+                            reviewStatus = when (result.outcome) {
+                                DetectionOutcome.QUEUED_FOR_REVIEW -> "Pending Review"
+                                DetectionOutcome.AUTO_SAVED -> "Auto-Saved"
+                                DetectionOutcome.DUPLICATE_SKIPPED -> "Skipped (Duplicate)"
+                                DetectionOutcome.IGNORED -> "Ignored"
+                            },
+                            lastStatus = statusLabel,
+                            lastParserResult = "${parsed.type.label} • ${parsed.merchant}",
+                            lastLinkedAccount = linkedAccName,
+                            lastFailureReason = if (isDup) "Duplicate notification skipped safely" else ""
+                        )
                     )
                 } finally {
                     networkMonitor.release()

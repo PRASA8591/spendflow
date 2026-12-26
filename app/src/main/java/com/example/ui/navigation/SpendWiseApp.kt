@@ -92,6 +92,9 @@ import com.example.ui.screens.FinancialCalendarScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.NetWorthScreen
 import com.example.ui.screens.NotificationSettingsScreen
+import com.example.ui.screens.NotificationSourceMappingScreen
+import com.example.ui.screens.NotificationTestCenterScreen
+import com.example.ui.screens.PrivacyCenterScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SecuritySettingsScreen
 import com.example.ui.screens.SmartDetectionScreen
@@ -125,6 +128,9 @@ object SpendWiseRoutes {
     const val NOTIFICATIONS = "notifications"
     const val SMART_DETECTION = "smart_detection"
     const val DETECTED_REVIEW = "detected_review"
+    const val SOURCE_MAPPING = "source_mapping"
+    const val READER_TEST_CENTER = "reader_test_center"
+    const val PRIVACY_CENTER = "privacy_center"
     const val ABOUT = "about"
     const val TOOLS_HUB = "tools_hub"
     const val SUBSCRIPTIONS = "subscriptions"
@@ -539,6 +545,7 @@ private fun AuthenticatedSpendWiseApp(
                         val transfers by viewModel.transfers.collectAsStateWithLifecycle()
                         val accountFilterId by viewModel.accountFilterId.collectAsStateWithLifecycle()
                         val currencyFilter by viewModel.currencyFilter.collectAsStateWithLifecycle()
+                        val spendingInsights by viewModel.spendingInsights.collectAsStateWithLifecycle()
                         AnalyticsScreen(
                             metrics = metrics,
                             granularity = granularity,
@@ -554,7 +561,8 @@ private fun AuthenticatedSpendWiseApp(
                             onClearCustomRange = { viewModel.setDateRangePreset(selectedPreset) },
                             onAccountFilterChange = viewModel::setAccountFilter,
                             onCurrencyFilterChange = viewModel::setCurrencyFilter,
-                            onOpenAiAssistant = { navController.navigate(SpendWiseRoutes.ASSISTANT) }
+                            onOpenAiAssistant = { navController.navigate(SpendWiseRoutes.ASSISTANT) },
+                            spendingInsights = spendingInsights
                         )
                     }
 
@@ -792,6 +800,7 @@ private fun AuthenticatedSpendWiseApp(
                                 showTxSheet = true
                             },
                             onDeleteTransfer = viewModel::deleteTransfer,
+                            onReconcileAdjustment = viewModel::recordReconciliationAdjustment,
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -860,12 +869,15 @@ private fun AuthenticatedSpendWiseApp(
                             onAddCustomSource = viewModel::addCustomNotificationSource,
                             onOpenReviewScreen = { navController.navigate(SpendWiseRoutes.DETECTED_REVIEW) },
                             onOpenPostNotificationsSettings = { navController.navigate(SpendWiseRoutes.NOTIFICATIONS) },
+                            onOpenSourceMapping = { navController.navigate(SpendWiseRoutes.SOURCE_MAPPING) },
+                            onOpenTestCenter = { navController.navigate(SpendWiseRoutes.READER_TEST_CENTER) },
                             onBack = { navController.popBackStack() }
                         )
                     }
 
                     composable(SpendWiseRoutes.DETECTED_REVIEW) {
                         val detected by viewModel.detectedTransactions.collectAsStateWithLifecycle()
+                        val ctx = LocalContext.current
                         DetectedTransactionsReviewScreen(
                             detectedItems = detected,
                             accounts = accounts,
@@ -876,7 +888,59 @@ private fun AuthenticatedSpendWiseApp(
                             onMarkDuplicate = viewModel::markDetectedDuplicate,
                             onDelete = viewModel::deleteDetectedTransaction,
                             onOpenReaderSettings = { navController.navigate(SpendWiseRoutes.SMART_DETECTION) },
+                            onExportReviewHistory = { viewModel.exportReviewHistoryCsv(ctx) },
                             onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(SpendWiseRoutes.SOURCE_MAPPING) {
+                        val sources by viewModel.notificationSources.collectAsStateWithLifecycle()
+                        val detected by viewModel.detectedTransactions.collectAsStateWithLifecycle()
+                        NotificationSourceMappingScreen(
+                            sources = sources,
+                            accounts = accounts,
+                            detectedTransactions = detected,
+                            onBack = { navController.popBackStack() },
+                            onSaveSource = viewModel::saveNotificationSourceFull,
+                            onToggleSource = { src, enabled -> viewModel.toggleNotificationSource(src.packageName, enabled) },
+                            onDeleteSource = viewModel::deleteNotificationSourceMapping,
+                            onOpenTestCenter = { navController.navigate(SpendWiseRoutes.READER_TEST_CENTER) }
+                        )
+                    }
+
+                    composable(SpendWiseRoutes.READER_TEST_CENTER) {
+                        val sources by viewModel.notificationSources.collectAsStateWithLifecycle()
+                        val diagnostics by viewModel.readerDiagnostics.collectAsStateWithLifecycle()
+                        val lastTest by viewModel.lastDiagnosticTestResult.collectAsStateWithLifecycle()
+                        NotificationTestCenterScreen(
+                            sources = sources,
+                            diagnostics = diagnostics,
+                            lastTestResult = lastTest,
+                            onBack = { navController.popBackStack() },
+                            onRunDiagnosticTest = viewModel::runReaderDiagnosticTest,
+                            onOpenSourceMapping = { navController.navigate(SpendWiseRoutes.SOURCE_MAPPING) },
+                            onClearDiagnostics = viewModel::clearReaderDiagnostics
+                        )
+                    }
+
+                    composable(SpendWiseRoutes.PRIVACY_CENTER) {
+                        val sources by viewModel.notificationSources.collectAsStateWithLifecycle()
+                        val ctx = LocalContext.current
+                        PrivacyCenterScreen(
+                            sources = sources,
+                            smartDetectionEnabled = notificationSettings?.smartDetectionEnabled ?: false,
+                            aiConsentGranted = profile?.aiConsentGranted ?: false,
+                            onBack = { navController.popBackStack() },
+                            onToggleSmartDetection = { enabled ->
+                                viewModel.updateNotificationSettings { it.copy(smartDetectionEnabled = enabled) }
+                            },
+                            onToggleAiConsent = { granted ->
+                                viewModel.updatePreferences(aiConsentGranted = granted)
+                            },
+                            onOpenSourceMapping = { navController.navigate(SpendWiseRoutes.SOURCE_MAPPING) },
+                            onOpenTestCenter = { navController.navigate(SpendWiseRoutes.READER_TEST_CENTER) },
+                            onExportReviewHistory = { viewModel.exportReviewHistoryCsv(ctx) },
+                            onWipeReaderHistory = viewModel::wipeLocalBankReaderData
                         )
                     }
 
@@ -903,6 +967,9 @@ private fun AuthenticatedSpendWiseApp(
                             onOpenSecurity = { navController.navigate(SpendWiseRoutes.SECURITY) },
                             onOpenBankReader = { navController.navigate(SpendWiseRoutes.SMART_DETECTION) },
                             onOpenAccounts = { navController.navigate(SpendWiseRoutes.ACCOUNTS) },
+                            onOpenSourceMapping = { navController.navigate(SpendWiseRoutes.SOURCE_MAPPING) },
+                            onOpenTestCenter = { navController.navigate(SpendWiseRoutes.READER_TEST_CENTER) },
+                            onOpenPrivacyCenter = { navController.navigate(SpendWiseRoutes.PRIVACY_CENTER) },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -910,6 +977,7 @@ private fun AuthenticatedSpendWiseApp(
                     composable(SpendWiseRoutes.SUBSCRIPTIONS) {
                         val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
                         val recurringList by viewModel.recurringTransactions.collectAsStateWithLifecycle()
+                        val recurringCandidates by viewModel.recurringCandidates.collectAsStateWithLifecycle()
                         SubscriptionsAndRecurringScreen(
                             subscriptions = subscriptions,
                             recurringList = recurringList,
@@ -923,6 +991,8 @@ private fun AuthenticatedSpendWiseApp(
                             onSaveRecurring = viewModel::saveRecurringRule,
                             onToggleRecurring = viewModel::toggleRecurring,
                             onDeleteRecurring = viewModel::deleteRecurringRule,
+                            recurringCandidates = recurringCandidates,
+                            onConfirmRecurringCandidate = viewModel::confirmRecurringCandidate,
                             onBack = { navController.popBackStack() }
                         )
                     }

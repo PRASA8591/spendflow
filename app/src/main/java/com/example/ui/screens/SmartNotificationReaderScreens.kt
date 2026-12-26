@@ -93,6 +93,7 @@ import com.example.data.local.NotificationSourceConfigEntity
 import com.example.data.model.CategoryItem
 import com.example.data.model.DEFAULT_ACCOUNT_ID
 import com.example.data.model.DateFormatters
+import com.example.data.model.SupportedCurrency
 import com.example.data.model.TransactionType
 import com.example.notifications.NotificationChannels
 import com.example.notifications.reader.DetectionOutcome
@@ -120,6 +121,8 @@ fun SmartDetectionScreen(
     onAddCustomSource: (packageName: String, displayName: String, defaultAccountId: String?) -> Unit,
     onOpenReviewScreen: () -> Unit,
     onOpenPostNotificationsSettings: () -> Unit,
+    onOpenSourceMapping: () -> Unit = {},
+    onOpenTestCenter: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -189,6 +192,27 @@ fun SmartDetectionScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Quick links to Source Mapping & Test Center
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenSourceMapping,
+                        modifier = Modifier.weight(1f).testTag("open_source_mapping_button")
+                    ) {
+                        Text("Source Mapping")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenTestCenter,
+                        modifier = Modifier.weight(1f).testTag("open_test_center_button")
+                    ) {
+                        Text("Test Center")
+                    }
+                }
+            }
+
             // Section 1: Play-Policy Compliant Share-to-SpendFlow & Opt-In Live Notification Reader
             item {
                 Card(
@@ -990,12 +1014,15 @@ fun DetectedTransactionsReviewScreen(
         categoryName: String,
         type: TransactionType?,
         amount: Double?,
-        note: String?
+        note: String?,
+        currency: String?,
+        transactionDateMillis: Long?
     ) -> Unit,
     onReject: (String) -> Unit,
     onMarkDuplicate: (String) -> Unit,
     onDelete: (String) -> Unit,
     onOpenReaderSettings: () -> Unit,
+    onExportReviewHistory: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf(ReviewFilter.PENDING) }
@@ -1018,6 +1045,12 @@ fun DetectedTransactionsReviewScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onExportReviewHistory,
+                        modifier = Modifier.testTag("export_review_history_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Export Review History")
+                    }
                     IconButton(
                         onClick = onOpenReaderSettings,
                         modifier = Modifier.testTag("review_open_settings_button")
@@ -1093,6 +1126,8 @@ fun DetectedTransactionsReviewScreen(
                                 item.suggestedCategoryName,
                                 null,
                                 null,
+                                null,
+                                null,
                                 null
                             )
                         },
@@ -1112,8 +1147,8 @@ fun DetectedTransactionsReviewScreen(
             accounts = activeAccounts,
             categories = categories,
             onDismiss = { editingItem = null },
-            onConfirmApprove = { accId, catId, catName, txType, amount, note ->
-                onApprove(item.id, accId, catId, catName, txType, amount, note)
+            onConfirmApprove = { accId, catId, catName, txType, amount, note, cur, dateMs ->
+                onApprove(item.id, accId, catId, catName, txType, amount, note, cur, dateMs)
                 editingItem = null
             }
         )
@@ -1325,11 +1360,16 @@ private fun ApproveAndEditDetectionSheet(
         categoryName: String,
         type: TransactionType,
         amount: Double,
-        note: String?
+        note: String?,
+        currency: String,
+        transactionDateMillis: Long
     ) -> Unit
 ) {
     var selectedType by remember { mutableStateOf(TransactionType.fromRaw(item.type)) }
     var amountText by remember { mutableStateOf(item.amount.toString()) }
+    var selectedCurrency by remember { mutableStateOf(SupportedCurrency.fromCode(item.currency).code) }
+    var showCurrencyMenu by remember { mutableStateOf(false) }
+    var selectedDateMillis by remember { mutableStateOf(item.notificationTimestampMillis) }
     var noteText by remember { mutableStateOf(item.merchant) }
     var selectedAccountId by remember {
         mutableStateOf(
@@ -1374,15 +1414,64 @@ private fun ApproveAndEditDetectionSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it },
-                label = { Text("Amount (${item.currency})") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount ($selectedCurrency)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.4f)
+                )
+                ExposedDropdownMenuBox(
+                    expanded = showCurrencyMenu,
+                    onExpandedChange = { showCurrencyMenu = it },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    OutlinedTextField(
+                        value = selectedCurrency,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Currency") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showCurrencyMenu) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    )
+                    ExposedDropdownMenu(
+                        expanded = showCurrencyMenu,
+                        onDismissRequest = { showCurrencyMenu = false }
+                    ) {
+                        SupportedCurrency.entries.forEach { cur ->
+                            DropdownMenuItem(
+                                text = { Text("${cur.code} (${cur.symbol})") },
+                                onClick = {
+                                    selectedCurrency = cur.code
+                                    showCurrencyMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Date: ${DateFormatters.formatDateShort(selectedDateMillis)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { selectedDateMillis -= 86_400_000L }) { Text("−1d") }
+                    TextButton(onClick = { selectedDateMillis = System.currentTimeMillis() }) { Text("Today") }
+                }
+            }
 
             ExposedDropdownMenuBox(
                 expanded = showAccountMenu,
@@ -1463,7 +1552,9 @@ private fun ApproveAndEditDetectionSheet(
                                 chosenCategory?.name ?: item.suggestedCategoryName,
                                 selectedType,
                                 parsedAmount,
-                                noteText.trim().takeIf { it.isNotEmpty() }
+                                noteText.trim().takeIf { it.isNotEmpty() },
+                                selectedCurrency,
+                                selectedDateMillis
                             )
                         }
                     },

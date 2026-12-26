@@ -222,7 +222,7 @@ object CsvImportExportManager {
     fun parseCsvForImport(
         csvContent: String,
         existingTransactions: List<TransactionEntity>,
-        fallbackCurrency: String = "USD"
+        fallbackCurrency: String = "LKR"
     ): List<ParsedCsvRow> {
         val lines = csvContent.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return emptyList()
@@ -601,7 +601,7 @@ object CsvImportExportManager {
         FullBackupPayload(
             schemaVersion = schemaVersion,
             exportedAtMillis = obj.optLong("exportedAtMillis", System.currentTimeMillis()),
-            baseCurrency = SupportedCurrency.fromCode(obj.optString("baseCurrency", "USD")).code,
+            baseCurrency = SupportedCurrency.fromCode(obj.optString("baseCurrency", "LKR")).code,
             profiles = obj.optJSONArray("profiles") ?: JSONArray(),
             accounts = obj.optJSONArray("accounts") ?: JSONArray(),
             transactions = obj.optJSONArray("transactions") ?: JSONArray(),

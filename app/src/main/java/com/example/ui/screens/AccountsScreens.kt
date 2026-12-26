@@ -93,6 +93,7 @@ import com.example.data.model.AccountType
 import com.example.data.model.AccountLedgerSummary
 import com.example.data.model.DEFAULT_ACCOUNT_ID
 import com.example.data.model.DateFormatters
+import com.example.data.model.FinancialIntelligenceEngine
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.TransactionType
 import com.example.ui.components.EmptyFinanceState
@@ -728,11 +729,14 @@ fun AccountDetailsScreen(
     ) -> Unit,
     onEditTransaction: (TransactionEntity) -> Unit,
     onDeleteTransfer: (String) -> Unit,
+    onReconcileAdjustment: (accountId: String, currency: String, difference: Double, statementBalance: Double) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit
 ) {
     var historyConflict by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var selectedReassignId by remember { mutableStateOf<String?>(null) }
     var showSimpleDeleteConfirm by remember { mutableStateOf(false) }
+    var showReconcileDialog by remember { mutableStateOf(false) }
+    var statementBalanceInput by remember { mutableStateOf("") }
 
     if (summary == null) {
         Scaffold(
@@ -883,13 +887,123 @@ fun AccountDetailsScreen(
                                 Text("Transfer")
                             }
                             OutlinedButton(
+                                onClick = {
+                                    statementBalanceInput = String.format(java.util.Locale.US, "%.2f", summary.currentBalance)
+                                    showReconcileDialog = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("reconcile_account_button")
+                            ) {
+                                Text("Reconcile")
+                            }
+                            OutlinedButton(
                                 onClick = { onToggleArchive(account.id, !account.archived) },
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(if (account.archived) "Restore" else "Archive")
                             }
                         }
+
+                        // Account Health Overview
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Activity", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${accountTransactions.size} entries", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Sync Status", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = if (account.syncStatus == "SYNCED") "Synced" else "Pending Sync",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (account.syncStatus == "SYNCED") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                            }
+                        }
                     }
+                }
+            }
+
+            if (showReconcileDialog) {
+                val parsedStatement = statementBalanceInput.replace(",", "").toDoubleOrNull()
+                val reconciliation = parsedStatement?.let {
+                    FinancialIntelligenceEngine.calculateReconciliation(
+                        accountId = account.id,
+                        currency = account.currency,
+                        ledgerBalance = summary.currentBalance,
+                        statementBalance = it
+                    )
+                }
+                item {
+                    AlertDialog(
+                        onDismissRequest = { showReconcileDialog = false },
+                        title = { Text("Reconcile ${account.name}") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "Ledger Balance: ${currencyManager.format(summary.currentBalance, account.currency)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                OutlinedTextField(
+                                    value = statementBalanceInput,
+                                    onValueChange = { statementBalanceInput = it },
+                                    label = { Text("Actual Bank Statement Balance (${account.currency})") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("reconcile_statement_input")
+                                )
+                                if (reconciliation != null) {
+                                    Text(
+                                        text = if (reconciliation.isBalanced) {
+                                            "Balanced! Ledger matches your bank statement."
+                                        } else {
+                                            "Difference: ${currencyManager.formatSigned(reconciliation.difference, account.currency)}"
+                                        },
+                                        color = if (reconciliation.isBalanced) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = reconciliation != null && !reconciliation.isBalanced,
+                                onClick = {
+                                    if (reconciliation != null) {
+                                        onReconcileAdjustment(
+                                            account.id,
+                                            account.currency,
+                                            reconciliation.difference,
+                                            reconciliation.statementBalance
+                                        )
+                                    }
+                                    showReconcileDialog = false
+                                },
+                                modifier = Modifier.testTag("confirm_reconcile_adjustment_button")
+                            ) {
+                                Text("Record Adjustment")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showReconcileDialog = false }) { Text("Close") }
+                        }
+                    )
                 }
             }
 

@@ -9,6 +9,7 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val DEFAULT_ACCOUNT_ID = "acc_default_cash"
 const val DEFAULT_PROFILE_ID = "default_personal"
+const val DEFAULT_BASE_CURRENCY = "LKR"
 
 enum class TransactionType(val value: String, val label: String) {
     INCOME("income", "Income"),
@@ -173,7 +174,7 @@ enum class SupportedCurrency(
     USD("USD", "US Dollar", "$", 1.0, 2, "United States"),
     EUR("EUR", "Euro", "€", 0.92, 2, "Eurozone"),
     GBP("GBP", "British Pound", "£", 0.79, 2, "United Kingdom"),
-    LKR("LKR", "Sri Lankan Rupee", "Rs", 295.0, 2, "Sri Lanka"),
+    LKR("LKR", "Sri Lankan Rupee", "Rs.", 295.0, 2, "Sri Lanka"),
     INR("INR", "Indian Rupee", "₹", 84.5, 2, "India"),
     AUD("AUD", "Australian Dollar", "A$", 1.54, 2, "Australia"),
     CAD("CAD", "Canadian Dollar", "C$", 1.40, 2, "Canada"),
@@ -204,7 +205,7 @@ enum class SupportedCurrency(
 
     companion object {
         fun fromCode(code: String?): SupportedCurrency =
-            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: USD
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: LKR
 
         fun isSupported(code: String?): Boolean =
             entries.any { it.code.equals(code?.trim(), ignoreCase = true) }
@@ -236,7 +237,7 @@ data class UserProfileDto(
     val displayName: String = "PrasaTek SpendFlow User",
     val email: String? = null,
     val photoUrl: String? = null,
-    val baseCurrency: String = "USD",
+    val baseCurrency: String = DEFAULT_BASE_CURRENCY,
     val language: String = "en",
     val themeMode: String = "system",
     val budgetWarningPercent: Int = 80,
@@ -280,7 +281,7 @@ data class FinancialAccountDto(
     val name: String = "",
     val type: String = "bank",
     val initialBalance: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val iconKey: String = "bank",
     val colorHex: String = "#10B981",
     val institutionName: String? = null,
@@ -301,11 +302,11 @@ data class TransactionDto(
     val profileId: String = DEFAULT_PROFILE_ID,
     val type: String = "expense",
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val accountId: String = DEFAULT_ACCOUNT_ID,
     val exchangeRate: Double = 1.0,
     val convertedAmount: Double = 0.0,
-    val baseCurrency: String = "USD",
+    val baseCurrency: String = DEFAULT_BASE_CURRENCY,
     val exchangeRateTimestampMillis: Long = 0L,
     val transferId: String? = null,
     val categoryId: String = "other",
@@ -332,8 +333,8 @@ data class TransferDto(
     val fromAccountName: String = "",
     val toAccountName: String = "",
     val amount: Double = 0.0,
-    val fromCurrency: String = "USD",
-    val toCurrency: String = "USD",
+    val fromCurrency: String = DEFAULT_BASE_CURRENCY,
+    val toCurrency: String = DEFAULT_BASE_CURRENCY,
     val exchangeRate: Double = 1.0,
     val convertedAmount: Double = 0.0,
     val transferDateMillis: Long = 0L,
@@ -354,7 +355,7 @@ data class BudgetDto(
     val categoryId: String = "all",
     val categoryName: String = "All Expenses",
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val period: String = "monthly",
     val alertThresholdPercent: Int = 80,
     val startDateMillis: Long = 0L,
@@ -374,7 +375,7 @@ data class SavingsGoalDto(
     val name: String = "",
     val targetAmount: Double = 0.0,
     val currentAmount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val deadlineMillis: Long = 0L,
     val deleted: Boolean = false,
     val clientUpdatedAtMillis: Long = 0L,
@@ -406,7 +407,7 @@ data class RecurringTransactionDto(
     val profileId: String = DEFAULT_PROFILE_ID,
     val type: String = "expense",
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val accountId: String = DEFAULT_ACCOUNT_ID,
     val categoryId: String = "other",
     val categoryName: String = "Other",
@@ -427,8 +428,8 @@ data class RecurringTransactionDto(
 data class ExchangeRateDto(
     @DocumentId val id: String = "",
     val userId: String = "",
-    val baseCurrency: String = "USD",
-    val targetCurrency: String = "USD",
+    val baseCurrency: String = DEFAULT_BASE_CURRENCY,
+    val targetCurrency: String = DEFAULT_BASE_CURRENCY,
     val rate: Double = 1.0,
     val manualOverride: Boolean = false,
     val rateTimestampMillis: Long = 0L,
@@ -464,7 +465,7 @@ data class FinanceProfileDto(
     val userId: String = "",
     val name: String = "Personal",
     val profileType: String = "personal",
-    val defaultCurrency: String = "USD",
+    val defaultCurrency: String = DEFAULT_BASE_CURRENCY,
     val colorHex: String = "#0D9488",
     val deleted: Boolean = false,
     val clientUpdatedAtMillis: Long = 0L,
@@ -481,7 +482,7 @@ data class SubscriptionDto(
     val name: String = "",
     val provider: String? = null,
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val accountId: String = DEFAULT_ACCOUNT_ID,
     val categoryId: String = "bills",
     val categoryName: String = "Bills & Utilities",
@@ -508,7 +509,7 @@ data class DebtDto(
     val direction: String = "lent",
     val principalAmount: Double = 0.0,
     val paidAmount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val accountId: String? = null,
     val createdDateMillis: Long = 0L,
     val dueDateMillis: Long = 0L,
@@ -528,7 +529,7 @@ data class DebtPaymentDto(
     val profileId: String = DEFAULT_PROFILE_ID,
     val debtId: String = "",
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val paymentDateMillis: Long = 0L,
     val accountId: String? = null,
     val note: String? = null,
@@ -548,7 +549,7 @@ data class NetWorthItemDto(
     val itemType: String = "asset",
     val category: String = "investment",
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val note: String? = null,
     val deleted: Boolean = false,
     val clientUpdatedAtMillis: Long = 0L,

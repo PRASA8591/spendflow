@@ -65,6 +65,7 @@ import com.example.data.model.DEFAULT_ACCOUNT_ID
 import com.example.data.model.DateFormatters
 import com.example.data.model.LedgerCalculator
 import com.example.data.model.RecurrenceFrequency
+import com.example.data.model.RecurringCandidate
 import com.example.data.model.SubscriptionStatus
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.TransactionType
@@ -114,6 +115,8 @@ fun SubscriptionsAndRecurringScreen(
     ) -> Unit,
     onToggleRecurring: (String, Boolean) -> Unit,
     onDeleteRecurring: (String) -> Unit,
+    recurringCandidates: List<RecurringCandidate> = emptyList(),
+    onConfirmRecurringCandidate: (RecurringCandidate) -> Unit = {},
     onBack: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -276,7 +279,7 @@ fun SubscriptionsAndRecurringScreen(
                     }
                 }
             } else {
-                if (recurringList.isEmpty()) {
+                if (recurringList.isEmpty() && recurringCandidates.isEmpty()) {
                     EmptyFinanceState(
                         title = "No recurring schedules",
                         subtitle = "Create daily, weekly, monthly, yearly, or custom interval rules.",
@@ -288,6 +291,57 @@ fun SubscriptionsAndRecurringScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
+                        if (recurringCandidates.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Suggested Recurring Patterns (${recurringCandidates.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            items(recurringCandidates, key = { "cand_${it.key}" }) { cand ->
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cand.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = "${currencyManager.format(cand.estimatedAmount, cand.currency)} • ${cand.suggestedFrequency.label} • ${cand.occurrences} hits",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onConfirmRecurringCandidate(cand) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("confirm_recurring_${cand.key}")
+                                        ) {
+                                            Text("Add Rule")
+                                        }
+                                    }
+                                }
+                            }
+                            if (recurringList.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Active Schedules",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                         items(recurringList, key = { it.id }) { rec ->
                             val freq = RecurrenceFrequency.fromRaw(rec.frequency)
                             val freqDesc = if (freq == RecurrenceFrequency.CUSTOM) "Every ${rec.intervalDays}d" else freq.label

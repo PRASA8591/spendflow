@@ -2,6 +2,7 @@ package com.example.data.ocr
 
 import android.content.Context
 import android.net.Uri
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.SupportedCurrency
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -17,7 +18,7 @@ import kotlin.coroutines.resumeWithException
 data class ParsedReceiptData(
     val rawText: String,
     val amount: Double? = null,
-    val currency: String = "USD",
+    val currency: String = DEFAULT_BASE_CURRENCY,
     val merchant: String? = null,
     val dateMillis: Long? = null,
     val suggestedCategoryId: String = "exp_other",
@@ -52,7 +53,7 @@ object ReceiptTextParser {
         """(?i)(\b\d{4}[-/]\d{2}[-/]\d{2}\b|\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b|\b\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4}\b|\b[A-Za-z]{3}\s+\d{1,2},?\s+\d{4}\b)"""
     )
 
-    fun parse(rawText: String, fallbackCurrency: String = "USD"): ParsedReceiptData {
+    fun parse(rawText: String, fallbackCurrency: String = DEFAULT_BASE_CURRENCY): ParsedReceiptData {
         val cleaned = rawText.trim()
         if (cleaned.isBlank()) {
             return ParsedReceiptData(rawText = "", currency = SupportedCurrency.fromCode(fallbackCurrency).code)
@@ -184,7 +185,7 @@ object ReceiptOcrEngine {
     suspend fun recognizeTextFromUri(
         context: Context,
         uri: Uri,
-        fallbackCurrency: String = "USD"
+        fallbackCurrency: String = DEFAULT_BASE_CURRENCY
     ): Result<ParsedReceiptData> = withContext(Dispatchers.IO) {
         runCatching {
             val image = InputImage.fromFilePath(context, uri)

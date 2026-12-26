@@ -29,7 +29,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.GroupWork
 import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -91,6 +94,9 @@ fun ToolsHubScreen(
     onOpenSecurity: () -> Unit,
     onOpenBankReader: () -> Unit,
     onOpenAccounts: () -> Unit,
+    onOpenSourceMapping: () -> Unit = {},
+    onOpenTestCenter: () -> Unit = {},
+    onOpenPrivacyCenter: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -181,6 +187,14 @@ fun ToolsHubScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ToolGridCard("Bank Reader", "Smart alerts & share", Icons.Rounded.AccountBalance, onOpenBankReader, Modifier.weight(1f), "hub_bank_reader")
                         ToolGridCard("Accounts", "Wallets & banks", Icons.Rounded.AccountBalanceWallet, onOpenAccounts, Modifier.weight(1f), "hub_accounts")
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToolGridCard("Source Mapping", "Link banks to accounts", Icons.Rounded.SyncAlt, onOpenSourceMapping, Modifier.weight(1f), "hub_source_mapping")
+                        ToolGridCard("Test Center", "Reader diagnostics", Icons.Rounded.BugReport, onOpenTestCenter, Modifier.weight(1f), "hub_test_center")
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToolGridCard("Privacy Center", "Permissions & data", Icons.Rounded.PrivacyTip, onOpenPrivacyCenter, Modifier.weight(1f), "hub_privacy_center")
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }

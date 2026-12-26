@@ -136,7 +136,7 @@ interface SpendWiseDao {
             "AND (:accountId IS NULL OR accountId = :accountId) " +
             "AND (:currency IS NULL OR currency = :currency) " +
             "AND transactionDateMillis BETWEEN :startMillis AND :endMillis " +
-            "AND (:query = '' OR categoryName LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR paymentMethod LIKE '%' || :query || '%') " +
+            "AND (:query = '' OR categoryName LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR paymentMethod LIKE '%' || :query || '%' OR currency LIKE '%' || :query || '%' OR CAST(amount AS TEXT) LIKE '%' || :query || '%') " +
             "ORDER BY transactionDateMillis DESC, clientUpdatedAtMillis DESC " +
             "LIMIT :limit OFFSET :offset"
     )
@@ -162,7 +162,7 @@ interface SpendWiseDao {
             "AND (:accountId IS NULL OR accountId = :accountId) " +
             "AND (:currency IS NULL OR currency = :currency) " +
             "AND transactionDateMillis BETWEEN :startMillis AND :endMillis " +
-            "AND (:query = '' OR categoryName LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR paymentMethod LIKE '%' || :query || '%')"
+            "AND (:query = '' OR categoryName LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR paymentMethod LIKE '%' || :query || '%' OR currency LIKE '%' || :query || '%' OR CAST(amount AS TEXT) LIKE '%' || :query || '%')"
     )
     suspend fun countTransactionsFiltered(
         userId: String,
@@ -178,7 +178,7 @@ interface SpendWiseDao {
 
     @Query(
         "SELECT * FROM transactions WHERE userId = :userId AND deleted = 0 " +
-            "AND (categoryName LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR paymentMethod LIKE '%' || :query || '%' OR currency LIKE '%' || :query || '%') " +
+            "AND (categoryName LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR paymentMethod LIKE '%' || :query || '%' OR currency LIKE '%' || :query || '%' OR CAST(amount AS TEXT) LIKE '%' || :query || '%') " +
             "ORDER BY transactionDateMillis DESC, clientUpdatedAtMillis DESC " +
             "LIMIT :limit OFFSET :offset"
     )
@@ -486,6 +486,12 @@ interface SpendWiseDao {
     @Query("SELECT * FROM detected_transactions WHERE userId = :userId ORDER BY detectedAtMillis DESC LIMIT 200")
     fun observeDetectedTransactions(userId: String): Flow<List<DetectedTransactionEntity>>
 
+    @Query("SELECT * FROM detected_transactions WHERE userId = :userId ORDER BY detectedAtMillis DESC")
+    suspend fun getDetectedTransactionsSync(userId: String): List<DetectedTransactionEntity>
+
+    @Query("SELECT * FROM detected_transactions WHERE userId = :userId AND sourcePackage = :packageName ORDER BY detectedAtMillis DESC LIMIT 100")
+    suspend fun getDetectedBySourcePackage(userId: String, packageName: String): List<DetectedTransactionEntity>
+
     @Query("SELECT COUNT(*) FROM detected_transactions WHERE userId = :userId AND status = 'PENDING_REVIEW'")
     fun observePendingReviewCount(userId: String): Flow<Int>
 
@@ -494,6 +500,12 @@ interface SpendWiseDao {
 
     @Query("SELECT * FROM detected_transactions WHERE userId = :userId AND fingerprint = :fingerprint LIMIT 1")
     suspend fun getDetectedByFingerprint(userId: String, fingerprint: String): DetectedTransactionEntity?
+
+    @Query("SELECT * FROM detected_transactions WHERE userId = :userId AND notificationKey = :notificationKey LIMIT 1")
+    suspend fun getDetectedByNotificationKey(userId: String, notificationKey: String): DetectedTransactionEntity?
+
+    @Query("SELECT * FROM detected_transactions WHERE userId = :userId AND referenceId = :referenceId AND amount = :amount AND currency = :currency LIMIT 1")
+    suspend fun getDetectedByReferenceId(userId: String, referenceId: String, amount: Double, currency: String): DetectedTransactionEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDetectedTransaction(item: DetectedTransactionEntity)
@@ -516,11 +528,20 @@ interface SpendWiseDao {
     @Query("SELECT * FROM notification_source_configs WHERE id = :id LIMIT 1")
     suspend fun getNotificationSourceById(id: String): NotificationSourceConfigEntity?
 
+    @Query("SELECT * FROM notification_source_configs WHERE userId = :userId AND packageName = :packageName LIMIT 1")
+    suspend fun getNotificationSourceByPackage(userId: String, packageName: String): NotificationSourceConfigEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNotificationSource(source: NotificationSourceConfigEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNotificationSources(sources: List<NotificationSourceConfigEntity>)
+
+    @Query("DELETE FROM notification_source_configs WHERE id = :id")
+    suspend fun deleteNotificationSourceById(id: String)
+
+    @Query("UPDATE notification_source_configs SET lastDetectedAtMillis = :timestampMillis, detectedCount = detectedCount + 1, updatedAtMillis = :timestampMillis WHERE id = :sourceId")
+    suspend fun recordSourceDetection(sourceId: String, timestampMillis: Long)
 
     @Query("SELECT * FROM bank_parser_templates WHERE userId = :userId ORDER BY label ASC")
     fun observeBankParserTemplates(userId: String): Flow<List<BankParserTemplateEntity>>

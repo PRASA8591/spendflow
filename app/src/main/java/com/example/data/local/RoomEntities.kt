@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.DEFAULT_ACCOUNT_ID
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.DEFAULT_PROFILE_ID
 import com.google.firebase.firestore.FieldValue
 
@@ -62,7 +63,7 @@ data class FinancialAccountEntity(
         put("name", name.ifBlank { "Account" }.take(80))
         put("type", type.ifBlank { "bank" })
         put("initialBalance", initialBalance)
-        put("currency", currency.ifBlank { "USD" })
+        put("currency", currency.ifBlank { DEFAULT_BASE_CURRENCY })
         put("iconKey", iconKey.ifBlank { "wallet" }.take(40))
         put("colorHex", colorHex.ifBlank { "#10B981" }.take(12))
         institutionName?.takeIf { it.isNotBlank() }?.let { put("institutionName", it.take(80)) }
@@ -80,7 +81,7 @@ data class FinancialAccountEntity(
         put("name", name.ifBlank { "Account" }.take(80))
         put("type", type.ifBlank { "bank" })
         put("initialBalance", initialBalance)
-        put("currency", currency.ifBlank { "USD" })
+        put("currency", currency.ifBlank { DEFAULT_BASE_CURRENCY })
         put("iconKey", iconKey.ifBlank { "wallet" }.take(40))
         put("colorHex", colorHex.ifBlank { "#10B981" }.take(12))
         if (!institutionName.isNullOrBlank()) {
@@ -154,7 +155,7 @@ data class TransactionEntity(
     val accountId: String = DEFAULT_ACCOUNT_ID,
     val exchangeRate: Double = 1.0,
     val convertedAmount: Double = 0.0,
-    val baseCurrency: String = "USD",
+    val baseCurrency: String = DEFAULT_BASE_CURRENCY,
     val exchangeRateTimestampMillis: Long = 0L,
     val transferId: String? = null,
     val profileId: String = DEFAULT_PROFILE_ID
@@ -164,11 +165,11 @@ data class TransactionEntity(
         put("profileId", profileId.ifBlank { DEFAULT_PROFILE_ID }.take(64))
         put("type", type)
         put("amount", amount)
-        put("currency", currency.ifBlank { "USD" })
+        put("currency", currency.ifBlank { DEFAULT_BASE_CURRENCY })
         put("accountId", accountId.ifBlank { DEFAULT_ACCOUNT_ID }.take(128))
         put("exchangeRate", if (exchangeRate > 0.0) exchangeRate else 1.0)
         put("convertedAmount", convertedAmount.coerceAtLeast(0.0))
-        put("baseCurrency", baseCurrency.ifBlank { currency.ifBlank { "USD" } })
+        put("baseCurrency", baseCurrency.ifBlank { currency.ifBlank { DEFAULT_BASE_CURRENCY } })
         put("exchangeRateTimestampMillis", exchangeRateTimestampMillis.coerceAtLeast(0L))
         transferId?.takeIf { it.isNotBlank() }?.let { put("transferId", it.take(128)) }
         put("categoryId", categoryId.ifBlank { "exp_other" })
@@ -188,11 +189,11 @@ data class TransactionEntity(
         put("profileId", profileId.ifBlank { DEFAULT_PROFILE_ID }.take(64))
         put("type", type)
         put("amount", amount)
-        put("currency", currency.ifBlank { "USD" })
+        put("currency", currency.ifBlank { DEFAULT_BASE_CURRENCY })
         put("accountId", accountId.ifBlank { DEFAULT_ACCOUNT_ID }.take(128))
         put("exchangeRate", if (exchangeRate > 0.0) exchangeRate else 1.0)
         put("convertedAmount", convertedAmount.coerceAtLeast(0.0))
-        put("baseCurrency", baseCurrency.ifBlank { currency.ifBlank { "USD" } })
+        put("baseCurrency", baseCurrency.ifBlank { currency.ifBlank { DEFAULT_BASE_CURRENCY } })
         put("exchangeRateTimestampMillis", exchangeRateTimestampMillis.coerceAtLeast(0L))
         if (!transferId.isNullOrBlank()) {
             put("transferId", transferId.take(128))
@@ -661,6 +662,14 @@ data class PendingSyncOpEntity(
         Index(
             name = "idx_detected_tx_user_fingerprint",
             value = ["userId", "fingerprint"]
+        ),
+        Index(
+            name = "idx_detected_tx_user_notif_key",
+            value = ["userId", "notificationKey"]
+        ),
+        Index(
+            name = "idx_detected_tx_user_ref_id",
+            value = ["userId", "referenceId"]
         )
     ]
 )
@@ -685,7 +694,10 @@ data class DetectedTransactionEntity(
     val fingerprint: String,
     val detectedAtMillis: Long,
     val notificationTimestampMillis: Long,
-    val sanitizedSummary: String
+    val sanitizedSummary: String,
+    val notificationKey: String? = null,
+    val sourceConfigId: String? = null,
+    val referenceId: String? = null
 )
 
 @Immutable
@@ -723,5 +735,13 @@ data class NotificationSourceConfigEntity(
     val categoryHint: String, // "Bank", "Wallet", "Payments", "SMS", "Custom"
     val enabled: Boolean = true,
     val defaultAccountId: String? = null,
-    val updatedAtMillis: Long = 0L
+    val updatedAtMillis: Long = 0L,
+    val expectedCurrency: String = DEFAULT_BASE_CURRENCY,
+    val matchingKeywords: String = "",
+    val amountPattern: String = "",
+    val typeIndicators: String = "",
+    val parserTemplate: String = "",
+    val createdAtMillis: Long = 0L,
+    val lastDetectedAtMillis: Long = 0L,
+    val detectedCount: Int = 0
 )

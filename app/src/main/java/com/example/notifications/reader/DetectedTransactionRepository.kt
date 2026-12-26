@@ -1,6 +1,7 @@
 package com.example.notifications.reader
 
 import android.content.Context
+import com.example.data.currency.CurrencyFormatter
 import com.example.data.currency.CurrencyManager
 import com.example.data.local.BankParserTemplateEntity
 import com.example.data.local.DetectedTransactionEntity
@@ -9,6 +10,7 @@ import com.example.data.local.NotificationSettingsEntity
 import com.example.data.local.NotificationSourceConfigEntity
 import com.example.data.local.SpendWiseDao
 import com.example.data.model.DEFAULT_ACCOUNT_ID
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.TransactionType
 import com.example.data.remote.SpendWiseRepository
@@ -17,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -61,6 +65,188 @@ class DetectedTransactionRepository(
         dao.deleteNotificationFingerprintsForUser(userId)
     }
 
+    suspend fun saveNotificationSource(source: NotificationSourceConfigEntity) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        dao.upsertNotificationSource(
+            source.copy(
+                id = source.id.ifBlank { "${source.userId}|${source.packageName.trim()}" },
+                packageName = source.packageName.trim(),
+                displayName = source.displayName.trim().ifBlank { NotificationSourceCatalog.resolveDisplayName(source.packageName.trim()) },
+                expectedCurrency = SupportedCurrency.fromCode(source.expectedCurrency).code,
+                createdAtMillis = if (source.createdAtMillis > 0L) source.createdAtMillis else now,
+                updatedAtMillis = now
+            )
+        )
+    }
+
+    suspend fun deleteNotificationSource(sourceId: String) = withContext(Dispatchers.IO) {
+        dao.deleteNotificationSourceById(sourceId)
+    }
+
+    suspend fun exportReviewHistoryCsv(userId: String): String = withContext(Dispatchers.IO) {
+        val rows = dao.getDetectedTransactionsSync(userId)
+        val accounts = dao.getAllAccountsRaw(userId).associateBy { it.id }
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        buildString {
+            appendLine("Detected At,Source App,Package,Type,Amount,Currency,Merchant,Linked Account,Category,Confidence,Status,Reference ID")
+            for (item in rows) {
+                val accName = accounts[item.suggestedAccountId]?.name ?: item.suggestedAccountId
+                val cols = listOf(
+                    fmt.format(Date(item.detectedAtMillis)),
+                    item.sourceAppName,
+                    item.sourcePackage,
+                    item.type,
+                    String.format(Locale.US, "%.2f", item.amount),
+                    item.currency,
+                    item.merchant,
+                    accName,
+                    item.suggestedCategoryName,
+                    "${(item.confidenceScore * 100).toInt()}%",
+                    item.status,
+                    item.referenceId.orEmpty()
+                )
+                appendLine(cols.joinToString(",") { escapeCsv(it) })
+            }
+        }
+    }
+
+    private fun escapeCsv(value: String): String {
+        val clean = value.replace("\r", " ").replace("\n", " ")
+        return if (clean.contains(',') || clean.contains('"')) {
+            "\"${clean.replace("\"", "\"\"")}\""
+        } else clean
+    }
+
+    /**
+     * Runs the exact real source-matching, parser, account-mapping, and dedup pipeline
+     * in dry-run diagnostic mode (zero DB writes, zero raw text returned in diagnostic output).
+     */
+    suspend fun analyzeDiagnosticTest(
+        userId: String,
+        packageName: String,
+        title: String,
+        body: String,
+        listenerAccessEnabled: Boolean,
+        fallbackCurrency: String = DEFAULT_BASE_CURRENCY,
+        requireAccessForLive: Boolean = false
+    ): NotificationRecognitionDiagnostic = withContext(Dispatchers.IO) {
+        val cleanPkg = packageName.trim()
+        val sourceConfig = dao.getNotificationSourceByPackage(userId, cleanPkg)
+        val sourceMatched = sourceConfig != null && sourceConfig.enabled
+        val resolvedSourceName = sourceConfig?.displayName
+            ?: NotificationSourceCatalog.defaultSources.firstOrNull { it.packageName == cleanPkg }?.displayName
+            ?: cleanPkg.ifBlank { "Unknown App" }
+
+        if (requireAccessForLive && !listenerAccessEnabled) {
+            return@withContext NotificationRecognitionDiagnostic(
+                status = NotificationRecognitionStatus.NOTIFICATION_ACCESS_DISABLED,
+                sourcePackage = cleanPkg,
+                sourceName = resolvedSourceName,
+                sourceMatched = sourceMatched,
+                accountMatched = false,
+                transactionDetected = false,
+                failureReason = "Notification Access is disabled in Android Settings."
+            )
+        }
+
+        if (cleanPkg.isBlank()) {
+            return@withContext NotificationRecognitionDiagnostic(
+                status = NotificationRecognitionStatus.UNSUPPORTED_APPLICATION,
+                sourcePackage = cleanPkg,
+                sourceName = "Unknown App",
+                sourceMatched = false,
+                accountMatched = false,
+                transactionDetected = false,
+                failureReason = "Application package name is empty."
+            )
+        }
+
+        val knownCatalog = NotificationSourceCatalog.defaultSources.any { it.packageName == cleanPkg }
+        val templates = dao.getEnabledBankParserTemplatesSync(userId)
+        val parsed = TransactionNotificationParser.parseWithSourceConfig(
+            packageName = cleanPkg,
+            sourceConfig = sourceConfig,
+            appDisplayName = resolvedSourceName,
+            title = title,
+            body = body,
+            templates = templates,
+            timestampMillis = System.currentTimeMillis(),
+            fallbackCurrency = fallbackCurrency
+        )
+
+        if (!parsed.isTransaction) {
+            val status = when {
+                sourceConfig == null && !knownCatalog -> NotificationRecognitionStatus.SOURCE_NOT_CONFIGURED
+                sourceConfig != null && !sourceConfig.enabled -> NotificationRecognitionStatus.UNSUPPORTED_APPLICATION
+                parsed.failureStatus != null -> parsed.failureStatus
+                else -> NotificationRecognitionStatus.NO_FINANCIAL_TRANSACTION_DETECTED
+            }
+            return@withContext NotificationRecognitionDiagnostic(
+                status = status,
+                sourcePackage = cleanPkg,
+                sourceName = resolvedSourceName,
+                sourceMatched = sourceMatched,
+                accountMatched = false,
+                transactionDetected = false,
+                amountExtracted = parsed.amount.takeIf { it > 0.0 },
+                currency = parsed.currency,
+                failureReason = parsed.ignoreReason ?: status.label,
+                parserSummary = status.label,
+                parsedResult = parsed
+            )
+        }
+
+        val resolvedAccId = resolveTargetAccountId(userId, sourceConfig, parsed)
+        val activeAccounts = dao.getActiveAccountsSync(userId).filter { !it.deleted }
+        val linkedAccName = activeAccounts.firstOrNull { it.id == resolvedAccId }?.name.orEmpty()
+        val accountMatched = linkedAccName.isNotBlank()
+
+        val normMerchant = normalizeMerchant(parsed.merchant)
+        val fingerprint = buildFingerprint(
+            userId = userId,
+            sourcePackage = cleanPkg,
+            amount = parsed.amount,
+            currency = parsed.currency,
+            type = parsed.type,
+            accountHint = parsed.accountHint,
+            merchantNormalized = normMerchant,
+            timestampMillis = parsed.timestampMillis,
+            referenceId = parsed.referenceId
+        )
+        val refDup = !parsed.referenceId.isNullOrBlank() &&
+            dao.getDetectedByReferenceId(userId, parsed.referenceId, parsed.amount, parsed.currency) != null
+        val fpDup = dao.getNotificationFingerprint(fingerprint) != null ||
+            dao.getDetectedByFingerprint(userId, fingerprint) != null
+        val isDuplicate = refDup || fpDup
+
+        val finalStatus = when {
+            sourceConfig == null && !knownCatalog -> NotificationRecognitionStatus.SOURCE_NOT_CONFIGURED
+            sourceConfig != null && !sourceConfig.enabled -> NotificationRecognitionStatus.UNSUPPORTED_APPLICATION
+            isDuplicate -> NotificationRecognitionStatus.DUPLICATE_NOTIFICATION
+            parsed.failureStatus == NotificationRecognitionStatus.AMBIGUOUS_TRANSACTION ->
+                NotificationRecognitionStatus.AMBIGUOUS_TRANSACTION
+            else -> NotificationRecognitionStatus.ADDED_TO_REVIEW
+        }
+
+        NotificationRecognitionDiagnostic(
+            status = finalStatus,
+            sourcePackage = cleanPkg,
+            sourceName = resolvedSourceName,
+            sourceMatched = sourceMatched,
+            accountMatched = accountMatched,
+            linkedAccountName = linkedAccName,
+            transactionDetected = true,
+            amountExtracted = parsed.amount,
+            currency = parsed.currency,
+            transactionType = parsed.type.label,
+            isDuplicate = isDuplicate,
+            reviewStatus = if (isDuplicate) "Skipped (Duplicate)" else "Ready for Review",
+            failureReason = if (isDuplicate) "Matching reference or fingerprint already exists." else "",
+            parserSummary = "${parsed.type.label} • ${CurrencyFormatter.format(parsed.amount, parsed.currency)} • ${parsed.merchant}",
+            parsedResult = parsed
+        )
+    }
+
     /**
      * Play-policy compliant entry point for shared/pasted bank alert text.
      * Enforces Pending Review first so users always verify before committing to the ledger.
@@ -69,7 +255,7 @@ class DetectedTransactionRepository(
         userId: String,
         sourceLabel: String,
         rawText: String,
-        fallbackCurrency: String = "USD"
+        fallbackCurrency: String = DEFAULT_BASE_CURRENCY
     ): DetectionProcessResult = withContext(Dispatchers.IO) {
         val templates = dao.getEnabledBankParserTemplatesSync(userId)
         val parsed = TransactionNotificationParser.parseWithTemplates(
@@ -94,7 +280,8 @@ class DetectedTransactionRepository(
         sourceAppName: String,
         parsed: ParsedNotificationResult,
         respectSettingsGate: Boolean = true,
-        forcePendingReview: Boolean = false
+        forcePendingReview: Boolean = false,
+        notificationKey: String? = null
     ): DetectionProcessResult = withContext(Dispatchers.IO) {
         if (!parsed.isTransaction || parsed.amount <= 0.0) {
             return@withContext DetectionProcessResult(DetectionOutcome.IGNORED)
@@ -109,8 +296,38 @@ class DetectedTransactionRepository(
         // Verify source enablement (default enabled for recognized sources unless user turned off)
         val sourceId = "$userId|$sourcePackage"
         val sourceConfig = dao.getNotificationSourceById(sourceId)
+            ?: dao.getNotificationSourceByPackage(userId, sourcePackage)
         if (sourceConfig != null && !sourceConfig.enabled) {
             return@withContext DetectionProcessResult(DetectionOutcome.IGNORED)
+        }
+
+        val cleanKey = notificationKey?.trim()?.takeIf { it.isNotBlank() }
+        // 0. Notification key check (prevents repost/update duplicates without affecting distinct alerts)
+        if (cleanKey != null) {
+            val existingByKey = dao.getDetectedByNotificationKey(userId, cleanKey)
+            if (existingByKey != null &&
+                abs(existingByKey.amount - parsed.amount) <= 0.01 &&
+                existingByKey.currency.equals(parsed.currency, ignoreCase = true)
+            ) {
+                return@withContext DetectionProcessResult(
+                    outcome = DetectionOutcome.DUPLICATE_SKIPPED,
+                    detectedId = existingByKey.id,
+                    linkedTransactionId = existingByKey.linkedTransactionId
+                )
+            }
+        }
+
+        // 1. Reference ID exact check (strongest bank dedup signal; prevents false collisions on same-amount txs with different refs)
+        val cleanRef = parsed.referenceId?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanRef != null) {
+            val existingByRef = dao.getDetectedByReferenceId(userId, cleanRef, parsed.amount, parsed.currency)
+            if (existingByRef != null) {
+                return@withContext DetectionProcessResult(
+                    outcome = DetectionOutcome.DUPLICATE_SKIPPED,
+                    detectedId = existingByRef.id,
+                    linkedTransactionId = existingByRef.linkedTransactionId
+                )
+            }
         }
 
         val normalizedMerchant = normalizeMerchant(parsed.merchant)
@@ -123,10 +340,10 @@ class DetectedTransactionRepository(
             accountHint = parsed.accountHint,
             merchantNormalized = normalizedMerchant,
             timestampMillis = parsed.timestampMillis,
-            referenceId = parsed.referenceId
+            referenceId = cleanRef
         )
 
-        // 1. Fingerprint duplicate check (reposted notifications, restarts, re-notifications)
+        // 2. Fingerprint duplicate check (reposted notifications, restarts, re-notifications)
         val existingFp = dao.getNotificationFingerprint(fingerprint)
         val existingDetected = dao.getDetectedByFingerprint(userId, fingerprint)
         if (existingFp != null || existingDetected != null) {
@@ -137,21 +354,23 @@ class DetectedTransactionRepository(
             )
         }
 
-        // 2. Check existing confirmed ledger transactions within +/- 10 minutes (manual entry overlap)
+        // 3. Check existing confirmed ledger transactions within +/- 10 minutes (manual entry overlap)
         val windowStart = parsed.timestampMillis - 10L * 60_000L
         val windowEnd = parsed.timestampMillis + 10L * 60_000L
         val nearbyTxs = dao.getTransactionsInWindow(userId, windowStart, windowEnd)
         val ledgerMatch = nearbyTxs.firstOrNull { tx ->
-            !tx.deleted &&
-                tx.type.equals(parsed.type.value, ignoreCase = true) &&
-                tx.currency.equals(parsed.currency, ignoreCase = true) &&
-                abs(tx.amount - parsed.amount) <= 0.01 &&
-                (
-                    (!parsed.referenceId.isNullOrBlank() && tx.note?.contains(parsed.referenceId, ignoreCase = true) == true) ||
-                        normalizedMerchant.isBlank() ||
-                        (tx.note?.lowercase(Locale.US)?.contains(normalizedMerchant.take(6)) == true) ||
-                        abs(tx.transactionDateMillis - parsed.timestampMillis) <= 3L * 60_000L
-                    )
+            if (tx.deleted ||
+                !tx.type.equals(parsed.type.value, ignoreCase = true) ||
+                !tx.currency.equals(parsed.currency, ignoreCase = true) ||
+                abs(tx.amount - parsed.amount) > 0.01
+            ) return@firstOrNull false
+            // If both carry a distinct reference ID, they are two legitimate same-amount transactions!
+            if (cleanRef != null && !tx.note.isNullOrBlank() && tx.note.contains("Ref ", ignoreCase = true)) {
+                return@firstOrNull tx.note.contains(cleanRef, ignoreCase = true)
+            }
+            (cleanRef != null && tx.note?.contains(cleanRef, ignoreCase = true) == true) ||
+                (normalizedMerchant.isNotBlank() && tx.note?.lowercase(Locale.US)?.contains(normalizedMerchant.take(6)) == true) ||
+                abs(tx.transactionDateMillis - parsed.timestampMillis) <= 3L * 60_000L
         }
 
         val resolvedAccountId = resolveTargetAccountId(
@@ -200,7 +419,10 @@ class DetectedTransactionRepository(
                     fingerprint = fingerprint,
                     detectedAtMillis = now,
                     notificationTimestampMillis = parsed.timestampMillis,
-                    sanitizedSummary = "${parsed.sanitizedSummary} • Matched existing entry"
+                    sanitizedSummary = "${parsed.sanitizedSummary} • Matched existing entry",
+                    notificationKey = cleanKey,
+                    sourceConfigId = sourceConfig?.id,
+                    referenceId = cleanRef
                 )
             )
             return@withContext DetectionProcessResult(
@@ -286,9 +508,13 @@ class DetectedTransactionRepository(
                         fingerprint = fingerprint,
                         detectedAtMillis = now,
                         notificationTimestampMillis = parsed.timestampMillis,
-                        sanitizedSummary = parsed.sanitizedSummary
+                        sanitizedSummary = parsed.sanitizedSummary,
+                        notificationKey = cleanKey,
+                        sourceConfigId = sourceConfig?.id,
+                        referenceId = cleanRef
                     )
                 )
+                sourceConfig?.id?.let { dao.recordSourceDetection(it, now) }
                 return@withContext DetectionProcessResult(
                     outcome = DetectionOutcome.AUTO_SAVED,
                     detectedId = detectedId,
@@ -338,9 +564,13 @@ class DetectedTransactionRepository(
                 fingerprint = fingerprint,
                 detectedAtMillis = now,
                 notificationTimestampMillis = parsed.timestampMillis,
-                sanitizedSummary = parsed.sanitizedSummary
+                sanitizedSummary = parsed.sanitizedSummary,
+                notificationKey = cleanKey,
+                sourceConfigId = sourceConfig?.id,
+                referenceId = cleanRef
             )
         )
+        sourceConfig?.id?.let { dao.recordSourceDetection(it, now) }
 
         if (appContext != null && settings.pendingReviewAlertsEnabled) {
             NotificationChannels.postNotification(
@@ -366,6 +596,8 @@ class DetectedTransactionRepository(
         categoryName: String,
         type: TransactionType? = null,
         amount: Double? = null,
+        currency: String? = null,
+        transactionDateMillis: Long? = null,
         merchantNote: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val item = dao.getDetectedTransactionById(detectionId)
@@ -375,9 +607,12 @@ class DetectedTransactionRepository(
         }
         val finalType = type ?: TransactionType.fromRaw(item.type)
         val finalAmount = amount?.takeIf { it > 0.0 } ?: item.amount
+        val finalCurrency = currency?.takeIf { SupportedCurrency.isSupported(it) }?.uppercase(Locale.US) ?: item.currency
+        val finalDateMillis = transactionDateMillis?.takeIf { it > 0L } ?: item.notificationTimestampMillis
         val finalNote = merchantNote?.takeIf { it.isNotBlank() } ?: buildString {
             append(item.merchant)
             if (!item.accountHint.isNullOrBlank()) append(" (${item.accountHint})")
+            if (!item.referenceId.isNullOrBlank()) append(" • Ref ${item.referenceId}")
             append(" • Verified")
         }
 
@@ -386,13 +621,13 @@ class DetectedTransactionRepository(
             existingId = null,
             type = finalType,
             amount = finalAmount,
-            currency = item.currency,
+            currency = finalCurrency,
             categoryId = categoryId,
             categoryName = categoryName,
             note = finalNote,
             paymentMethod = item.paymentMethod,
             receiptUri = null,
-            transactionDateMillis = item.notificationTimestampMillis,
+            transactionDateMillis = finalDateMillis,
             accountId = accountId.ifBlank { item.suggestedAccountId }
         )
         saveRes.onSuccess { txId ->
@@ -404,6 +639,8 @@ class DetectedTransactionRepository(
                     suggestedCategoryId = categoryId,
                     suggestedCategoryName = categoryName,
                     amount = finalAmount,
+                    currency = finalCurrency,
+                    notificationTimestampMillis = finalDateMillis,
                     type = finalType.value
                 )
             )

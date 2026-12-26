@@ -63,12 +63,34 @@ class PreferencesStore(private val context: Context) {
         val SHOW_CHARTS = booleanPreferencesKey("dash_show_charts")
         val SHOW_RECENT_TXS = booleanPreferencesKey("dash_show_recent_txs")
 
+        // Currency default migration tracking
+        val BASE_CURRENCY_EXPLICITLY_SET = booleanPreferencesKey("base_currency_explicitly_set")
+        val LKR_DEFAULT_MIGRATED = booleanPreferencesKey("lkr_default_migrated_v1")
+
         // App lock / security
         val PIN_HASH = stringPreferencesKey("sec_pin_hash")
         val PIN_SALT = stringPreferencesKey("sec_pin_salt")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("sec_biometric_enabled")
         val AUTO_LOCK_TIMEOUT_SEC = intPreferencesKey("sec_auto_lock_timeout_sec")
         val LAST_BACKGROUND_MILLIS = longPreferencesKey("sec_last_background_millis")
+
+        // Sanitized notification listener diagnostics (ZERO raw notification text)
+        val DIAG_LAST_RECEIVED_MILLIS = longPreferencesKey("diag_last_received_millis")
+        val DIAG_LAST_PACKAGE = stringPreferencesKey("diag_last_package")
+        val DIAG_LAST_SOURCE_NAME = stringPreferencesKey("diag_last_source_name")
+        val DIAG_LAST_STATUS = stringPreferencesKey("diag_last_status")
+        val DIAG_LAST_PARSER_RESULT = stringPreferencesKey("diag_last_parser_result")
+        val DIAG_LAST_ACCOUNT_NAME = stringPreferencesKey("diag_last_account_name")
+        val DIAG_LAST_FAILURE_REASON = stringPreferencesKey("diag_last_failure_reason")
+        val DIAG_LAST_DUPLICATE = booleanPreferencesKey("diag_last_duplicate")
+        val DIAG_LAST_REVIEW_STATUS = stringPreferencesKey("diag_last_review_status")
+        val DIAG_LISTENER_CONNECTED = booleanPreferencesKey("diag_listener_connected")
+        val DIAG_LAST_AMOUNT_EXTRACTED = stringPreferencesKey("diag_last_amount_extracted")
+        val DIAG_LAST_TX_TYPE = stringPreferencesKey("diag_last_tx_type")
+        val DIAG_LAST_CURRENCY = stringPreferencesKey("diag_last_currency")
+        val DIAG_LAST_SOURCE_MATCHED = booleanPreferencesKey("diag_last_source_matched")
+        val DIAG_LAST_ACCOUNT_MATCHED = booleanPreferencesKey("diag_last_account_matched")
+        val DIAG_LAST_TX_DETECTED = booleanPreferencesKey("diag_last_tx_detected")
     }
 
     val themeMode: Flow<ThemeMode> = context.spendWisePrefs.data.map { prefs ->
@@ -112,6 +134,35 @@ class PreferencesStore(private val context: Context) {
             showBudgetsCard = prefs[Keys.SHOW_BUDGETS] ?: true,
             showChartsCard = prefs[Keys.SHOW_CHARTS] ?: true,
             showRecentTxsCard = prefs[Keys.SHOW_RECENT_TXS] ?: true
+        )
+    }
+
+    val baseCurrencyExplicitlySet: Flow<Boolean> = context.spendWisePrefs.data.map { prefs ->
+        prefs[Keys.BASE_CURRENCY_EXPLICITLY_SET] ?: false
+    }
+
+    val lkrDefaultMigrated: Flow<Boolean> = context.spendWisePrefs.data.map { prefs ->
+        prefs[Keys.LKR_DEFAULT_MIGRATED] ?: false
+    }
+
+    val notificationDiagnostics: Flow<SanitizedReaderDiagnostics> = context.spendWisePrefs.data.map { prefs ->
+        SanitizedReaderDiagnostics(
+            listenerConnected = prefs[Keys.DIAG_LISTENER_CONNECTED] ?: false,
+            lastReceivedAtMillis = prefs[Keys.DIAG_LAST_RECEIVED_MILLIS] ?: 0L,
+            lastAppPackage = prefs[Keys.DIAG_LAST_PACKAGE] ?: "",
+            lastSourceName = prefs[Keys.DIAG_LAST_SOURCE_NAME] ?: "",
+            sourceMatched = prefs[Keys.DIAG_LAST_SOURCE_MATCHED] ?: false,
+            accountMatched = prefs[Keys.DIAG_LAST_ACCOUNT_MATCHED] ?: false,
+            transactionDetected = prefs[Keys.DIAG_LAST_TX_DETECTED] ?: false,
+            amountExtracted = prefs[Keys.DIAG_LAST_AMOUNT_EXTRACTED] ?: "",
+            transactionType = prefs[Keys.DIAG_LAST_TX_TYPE] ?: "",
+            currency = prefs[Keys.DIAG_LAST_CURRENCY] ?: "",
+            duplicateDetected = prefs[Keys.DIAG_LAST_DUPLICATE] ?: false,
+            reviewStatus = prefs[Keys.DIAG_LAST_REVIEW_STATUS] ?: "",
+            lastStatus = prefs[Keys.DIAG_LAST_STATUS] ?: "",
+            lastParserResult = prefs[Keys.DIAG_LAST_PARSER_RESULT] ?: "",
+            lastLinkedAccount = prefs[Keys.DIAG_LAST_ACCOUNT_NAME] ?: "",
+            lastFailureReason = prefs[Keys.DIAG_LAST_FAILURE_REASON] ?: ""
         )
     }
 
@@ -211,5 +262,84 @@ class PreferencesStore(private val context: Context) {
         context.spendWisePrefs.edit { it[Keys.LAST_BACKGROUND_MILLIS] = millis }
     }
 
+    suspend fun markBaseCurrencyExplicitlySet() {
+        context.spendWisePrefs.edit {
+            it[Keys.BASE_CURRENCY_EXPLICITLY_SET] = true
+            it[Keys.LKR_DEFAULT_MIGRATED] = true
+        }
+    }
+
+    suspend fun markLkrDefaultMigrated() {
+        context.spendWisePrefs.edit {
+            it[Keys.LKR_DEFAULT_MIGRATED] = true
+        }
+    }
+
+    suspend fun setListenerConnected(connected: Boolean) {
+        context.spendWisePrefs.edit {
+            it[Keys.DIAG_LISTENER_CONNECTED] = connected
+        }
+    }
+
+    suspend fun saveSanitizedDiagnostics(diag: SanitizedReaderDiagnostics) {
+        context.spendWisePrefs.edit {
+            it[Keys.DIAG_LAST_RECEIVED_MILLIS] = diag.lastReceivedAtMillis
+            it[Keys.DIAG_LAST_PACKAGE] = diag.lastAppPackage.take(120)
+            it[Keys.DIAG_LAST_SOURCE_NAME] = diag.lastSourceName.take(80)
+            it[Keys.DIAG_LAST_SOURCE_MATCHED] = diag.sourceMatched
+            it[Keys.DIAG_LAST_ACCOUNT_MATCHED] = diag.accountMatched
+            it[Keys.DIAG_LAST_TX_DETECTED] = diag.transactionDetected
+            it[Keys.DIAG_LAST_AMOUNT_EXTRACTED] = diag.amountExtracted.take(40)
+            it[Keys.DIAG_LAST_TX_TYPE] = diag.transactionType.take(24)
+            it[Keys.DIAG_LAST_CURRENCY] = diag.currency.take(8)
+            it[Keys.DIAG_LAST_DUPLICATE] = diag.duplicateDetected
+            it[Keys.DIAG_LAST_REVIEW_STATUS] = diag.reviewStatus.take(48)
+            it[Keys.DIAG_LAST_STATUS] = diag.lastStatus.take(64)
+            it[Keys.DIAG_LAST_PARSER_RESULT] = diag.lastParserResult.take(120)
+            it[Keys.DIAG_LAST_ACCOUNT_NAME] = diag.lastLinkedAccount.take(80)
+            it[Keys.DIAG_LAST_FAILURE_REASON] = diag.lastFailureReason.take(120)
+        }
+    }
+
+    suspend fun clearSanitizedDiagnostics() {
+        context.spendWisePrefs.edit {
+            it.remove(Keys.DIAG_LAST_RECEIVED_MILLIS)
+            it.remove(Keys.DIAG_LAST_PACKAGE)
+            it.remove(Keys.DIAG_LAST_SOURCE_NAME)
+            it.remove(Keys.DIAG_LAST_SOURCE_MATCHED)
+            it.remove(Keys.DIAG_LAST_ACCOUNT_MATCHED)
+            it.remove(Keys.DIAG_LAST_TX_DETECTED)
+            it.remove(Keys.DIAG_LAST_AMOUNT_EXTRACTED)
+            it.remove(Keys.DIAG_LAST_TX_TYPE)
+            it.remove(Keys.DIAG_LAST_CURRENCY)
+            it.remove(Keys.DIAG_LAST_DUPLICATE)
+            it.remove(Keys.DIAG_LAST_REVIEW_STATUS)
+            it.remove(Keys.DIAG_LAST_STATUS)
+            it.remove(Keys.DIAG_LAST_PARSER_RESULT)
+            it.remove(Keys.DIAG_LAST_ACCOUNT_NAME)
+            it.remove(Keys.DIAG_LAST_FAILURE_REASON)
+        }
+    }
+
     suspend fun getSecuritySnapshot(): SecurityPrefs = securityPrefs.first()
 }
+
+@Immutable
+data class SanitizedReaderDiagnostics(
+    val listenerConnected: Boolean = false,
+    val lastReceivedAtMillis: Long = 0L,
+    val lastAppPackage: String = "",
+    val lastSourceName: String = "",
+    val sourceMatched: Boolean = false,
+    val accountMatched: Boolean = false,
+    val transactionDetected: Boolean = false,
+    val amountExtracted: String = "",
+    val transactionType: String = "",
+    val currency: String = "",
+    val duplicateDetected: Boolean = false,
+    val reviewStatus: String = "",
+    val lastStatus: String = "",
+    val lastParserResult: String = "",
+    val lastLinkedAccount: String = "",
+    val lastFailureReason: String = ""
+)

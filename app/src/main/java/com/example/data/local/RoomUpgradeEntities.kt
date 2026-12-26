@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.DEFAULT_ACCOUNT_ID
+import com.example.data.model.DEFAULT_BASE_CURRENCY
 import com.example.data.model.DEFAULT_PROFILE_ID
 import com.example.data.model.SupportedCurrency
 import com.google.firebase.firestore.FieldValue
@@ -21,7 +22,7 @@ data class FinanceProfileEntity(
     val userId: String,
     val name: String,
     val profileType: String = "personal",
-    val defaultCurrency: String = "USD",
+    val defaultCurrency: String = DEFAULT_BASE_CURRENCY,
     val colorHex: String = "#0D9488",
     val deleted: Boolean = false,
     val syncStatus: String,

@@ -78,7 +78,8 @@ class SpendWiseUpgradeTest {
                 SpendWiseDatabase.MIGRATION_1_2,
                 SpendWiseDatabase.MIGRATION_2_3,
                 SpendWiseDatabase.MIGRATION_3_4,
-                SpendWiseDatabase.MIGRATION_4_5
+                SpendWiseDatabase.MIGRATION_4_5,
+                SpendWiseDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -238,7 +239,8 @@ class SpendWiseUpgradeTest {
                         SpendWiseDatabase.MIGRATION_1_2,
                         SpendWiseDatabase.MIGRATION_2_3,
                         SpendWiseDatabase.MIGRATION_3_4,
-                        SpendWiseDatabase.MIGRATION_4_5
+                        SpendWiseDatabase.MIGRATION_4_5,
+                SpendWiseDatabase.MIGRATION_5_6
                     )
                     .allowMainThreadQueries()
                     .build()

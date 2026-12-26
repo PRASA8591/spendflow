@@ -31,7 +31,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NotificationSourceConfigEntity::class,
         BankParserTemplateEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SpendWiseDatabase : RoomDatabase() {
@@ -498,6 +498,53 @@ abstract class SpendWiseDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive column additions for Notification Source Mapping & Activity
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN expectedCurrency TEXT NOT NULL DEFAULT 'LKR'"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN matchingKeywords TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN amountPattern TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN typeIndicators TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN parserTemplate TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN createdAtMillis INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN lastDetectedAtMillis INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE notification_source_configs ADD COLUMN detectedCount INTEGER NOT NULL DEFAULT 0"
+                )
+
+                // Non-destructive column additions for Detected Transactions dedup & source linkage
+                db.execSQL(
+                    "ALTER TABLE detected_transactions ADD COLUMN notificationKey TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE detected_transactions ADD COLUMN sourceConfigId TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE detected_transactions ADD COLUMN referenceId TEXT"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_detected_tx_user_notif_key ON detected_transactions(userId, notificationKey)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_detected_tx_user_ref_id ON detected_transactions(userId, referenceId)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SpendWiseDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -505,7 +552,7 @@ abstract class SpendWiseDatabase : RoomDatabase() {
                     SpendWiseDatabase::class.java,
                     "spendwise_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }
