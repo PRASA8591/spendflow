@@ -186,16 +186,41 @@ function maskEmail(email) {
   return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
 }
 
+const ALLOWED_APPS_SCRIPT_HOSTS = new Set([
+  'script.google.com',
+  'script.googleusercontent.com'
+]);
+
+function isValidAppsScriptUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' && ALLOWED_APPS_SCRIPT_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 function getEmailProviderConfig() {
+  const appsScriptUrl = cleanString(process.env.GOOGLE_APPS_SCRIPT_URL, 500);
+  const appsScriptSecret = String(process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET || '').trim();
+  const appsScriptConfigured = isValidAppsScriptUrl(appsScriptUrl) && appsScriptSecret.length > 0;
   const resendApiKey = process.env.RESEND_API_KEY || '';
-  const fromEmail = cleanString(process.env.EMAIL_FROM, 160);
+  const fromEmail = cleanString(process.env.EMAIL_FROM, 160) || 'prasateksystemsolutions@gmail.com';
   const fromName = cleanString(process.env.EMAIL_FROM_NAME, 80) || 'PrasaTek SpendFlow';
   const appBaseUrl = cleanString(process.env.APP_BASE_URL, 240);
-  const resendConfigured = Boolean(resendApiKey && fromEmail);
+  const resendConfigured = Boolean(resendApiKey && process.env.EMAIL_FROM);
+  const provider = appsScriptConfigured
+    ? 'google_apps_script'
+    : resendConfigured
+      ? 'resend'
+      : 'not_configured';
   return {
-    provider: resendConfigured ? 'resend' : 'not_configured',
+    provider,
+    appsScriptConfigured,
+    appsScriptUrl: appsScriptConfigured ? appsScriptUrl : null,
     resendConfigured,
-    fromEmail: fromEmail || null,
+    fromEmail,
     fromName,
     appBaseUrl: appBaseUrl || null
   };
@@ -250,6 +275,70 @@ async function logEmailDelivery({ type, recipient, accepted, provider, statusCod
 
 async function sendEmailViaProvider({ to, subject, html, text, type, actorUid }) {
   const cfg = getEmailProviderConfig();
+
+  // Primary provider: Google Apps Script server-to-server integration
+  if (cfg.appsScriptConfigured) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const response = await fetch(cfg.appsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        redirect: 'follow',
+        signal: controller.signal,
+        body: JSON.stringify({
+          secret: String(process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET).trim(),
+          to,
+          subject: cleanString(subject, 160),
+          htmlBody: html,
+          textBody: text
+        })
+      });
+      const rawText = await response.text().catch(() => '');
+      let payload = null;
+      try { payload = rawText ? JSON.parse(rawText) : null; } catch { payload = null; }
+      const accepted = response.ok && Boolean(payload && (payload.ok === true || payload.success === true));
+      if (accepted) {
+        await logEmailDelivery({
+          type,
+          recipient: to,
+          accepted: true,
+          provider: 'google_apps_script',
+          statusCode: response.status,
+          messageId: payload.messageId || payload.id || null,
+          errorSummary: null,
+          actorUid
+        });
+        return { accepted: true, provider: 'google_apps_script', messageId: payload.messageId || payload.id || null };
+      }
+      const errMsg = cleanString(payload?.error || payload?.message || `HTTP ${response.status}`, 240);
+      await logEmailDelivery({
+        type,
+        recipient: to,
+        accepted: false,
+        provider: 'google_apps_script',
+        statusCode: response.status,
+        errorSummary: errMsg,
+        actorUid
+      });
+      return { accepted: false, provider: 'google_apps_script', statusCode: response.status, reason: errMsg };
+    } catch (err) {
+      const errMsg = cleanString(err?.name === 'AbortError' ? 'Apps Script request timed out' : (err?.message || 'Apps Script network error'), 240);
+      await logEmailDelivery({
+        type,
+        recipient: to,
+        accepted: false,
+        provider: 'google_apps_script',
+        statusCode: null,
+        errorSummary: errMsg,
+        actorUid
+      });
+      return { accepted: false, provider: 'google_apps_script', reason: errMsg };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   if (!cfg.resendConfigured) {
     await logEmailDelivery({
       type,
@@ -257,13 +346,13 @@ async function sendEmailViaProvider({ to, subject, html, text, type, actorUid })
       accepted: false,
       provider: 'not_configured',
       statusCode: null,
-      errorSummary: 'Missing RESEND_API_KEY or EMAIL_FROM server environment variable.',
+      errorSummary: 'Missing GOOGLE_APPS_SCRIPT_URL/SHARED_SECRET (or RESEND_API_KEY/EMAIL_FROM).',
       actorUid
     });
     return {
       accepted: false,
       provider: 'not_configured',
-      reason: 'Custom email provider environment variables (RESEND_API_KEY, EMAIL_FROM) are not configured on Cloud Functions.'
+      reason: 'Server email provider environment variables are not configured.'
     };
   }
 
@@ -455,7 +544,7 @@ exports.requestBrandedVerificationEmail = onCall(async (request) => {
   await enforceEmailCooldown(`user_verify_${uid}`, 60_000);
 
   const cfg = getEmailProviderConfig();
-  if (!cfg.resendConfigured) {
+  if (!cfg.appsScriptConfigured && !cfg.resendConfigured) {
     return {
       ok: true,
       alreadyVerified: false,
@@ -556,7 +645,8 @@ exports.getEmailSystemDiagnostics = onCall(async (request) => {
   });
   return {
     provider: cfg.provider,
-    customProviderConfigured: cfg.resendConfigured,
+    googleAppsScriptConfigured: cfg.appsScriptConfigured,
+    customProviderConfigured: cfg.appsScriptConfigured || cfg.resendConfigured,
     fromEmailMasked: cfg.fromEmail ? maskEmail(cfg.fromEmail) : null,
     fromName: cfg.fromName,
     appBaseUrlConfigured: Boolean(cfg.appBaseUrl),

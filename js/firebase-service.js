@@ -47,6 +47,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
 
 import {
+  API_BASE_URL,
   APP_META,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_BASE_CURRENCY,
@@ -462,6 +463,70 @@ function mapVerificationEmailError(err) {
   return err?.message || 'Unable to send verification email right now. Please try again later.';
 }
 
+async function callAuthApi(path, body = {}, { requireAuth = true } = {}) {
+  const user = auth.currentUser;
+  if (requireAuth && !user) {
+    throw Object.assign(new Error('Please sign in first.'), { code: 'unauthenticated', statusCode: 401 });
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Client-Platform': 'web'
+  };
+  if (user) {
+    const token = await user.getIdToken(false);
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const url = `${API_BASE_URL}${path}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body || {})
+  });
+  const contentType = String(response.headers.get('content-type') || '');
+  const data = contentType.includes('application/json') ? await response.json().catch(() => ({})) : {};
+  return { status: response.status, ok: response.ok && data?.ok === true, data, isJson: contentType.includes('application/json') };
+}
+
+export async function requestEmailOtp() {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  const res = await callAuthApi('/api/auth/register/request-otp', {}, { requireAuth: true });
+  if (res.status === 429) {
+    const wait = Number(res.data?.retryAfterSeconds || 60);
+    persistCooldownUntil(user.uid, Date.now() + wait * 1000);
+    state.emailRateLimited = true;
+    state.emailLastError = res.data?.message || `Please wait ${wait} seconds before requesting another code.`;
+    notify();
+    throw Object.assign(new Error(state.emailLastError), { code: 'rate_limited', rateLimited: true, retryAfterSeconds: wait });
+  }
+  if (!res.ok) {
+    throw Object.assign(new Error(res.data?.message || 'Unable to request verification code.'), { code: res.data?.error || 'request_failed' });
+  }
+  if (res.data?.emailAccepted) {
+    persistCooldownUntil(user.uid, Date.now() + Number(res.data.cooldownSeconds || 60) * 1000);
+    state.emailRateLimited = false;
+    state.emailLastError = '';
+    notify();
+  }
+  return res.data;
+}
+
+export async function verifyEmailOtp(challengeId, otpCode) {
+  const res = await callAuthApi('/api/auth/register/verify-otp', { challengeId, otp: otpCode }, { requireAuth: true });
+  if (!res.ok) {
+    throw Object.assign(new Error(res.data?.message || 'Verification failed.'), { code: res.data?.error || 'verify_failed' });
+  }
+  return res.data;
+}
+
+export async function sendPasswordResetViaBackend(email) {
+  const res = await callAuthApi('/api/auth/password-reset', { email: String(email || '').trim() }, { requireAuth: false });
+  if (!res.ok) {
+    throw Object.assign(new Error(res.data?.message || 'Unable to send password reset email.'), { code: res.data?.error || 'reset_failed' });
+  }
+  return res.data;
+}
+
 async function sendVerificationInternal(user, { silentGuard = false } = {}) {
   if (!user) return { ok: false, code: 'no-user', message: 'Please sign in first.' };
   const uid = user.uid;
@@ -499,12 +564,48 @@ async function sendVerificationInternal(user, { silentGuard = false } = {}) {
   };
 
   try {
+    // 1. Prefer the secure Vercel Apps Script backend endpoint (authenticated via Firebase ID Token)
+    try {
+      const apiRes = await callAuthApi('/api/auth/send-verification', {}, { requireAuth: true });
+      if (apiRes.isJson) {
+        if (apiRes.ok && apiRes.data?.alreadyVerified) {
+          state.emailVerified = true;
+          state.emailRateLimited = false;
+          state.emailLastError = '';
+          return { ok: false, code: 'already-verified', message: 'Your email address is already verified.' };
+        }
+        if (apiRes.ok && apiRes.data?.emailAccepted) {
+          const cdSec = Number(apiRes.data.cooldownSeconds || 60);
+          persistCooldownUntil(uid, Date.now() + cdSec * 1000);
+          state.emailRateLimited = false;
+          state.emailLastError = '';
+          console.info(`[AuthEmail] Backend Apps Script verification accepted for uid=${uidPrefix}… cooldown=${cdSec}s`);
+          return { ok: true, email: user.email, cooldownSeconds: cdSec, provider: 'google_apps_script' };
+        }
+        if (apiRes.status === 429) {
+          const waitSec = Number(apiRes.data?.retryAfterSeconds || 300);
+          const msg = apiRes.data?.message || 'Too many requests. Firebase has temporarily limited verification requests. Please wait before trying again.';
+          state.emailRateLimited = true;
+          state.emailLastError = msg;
+          persistCooldownUntil(uid, Date.now() + waitSec * 1000);
+          return { ok: false, code: 'rate_limited', message: msg, rateLimited: true };
+        }
+        // Only fall back to Firebase Auth client email when custom backend provider isn't configured (503) or route isn't deployed (404)
+        if (apiRes.status !== 404 && apiRes.data?.error !== 'not_configured') {
+          const msg = apiRes.data?.message || 'Unable to send verification email right now.';
+          state.emailLastError = msg;
+          return { ok: false, code: apiRes.data?.error || 'delivery_failed', message: msg };
+        }
+      }
+    } catch {
+      // Network/static-host miss — fall through to Firebase Auth standard verification below
+    }
+
+    // 2. Fallback: Firebase Auth standard client verification email (single request; continue-URI-only fallback)
     try {
       await sendEmailVerification(user, actionCodeSettings);
     } catch (firstErr) {
       const firstCode = firstErr?.code || '';
-      // Only fall back without continue URL if the origin is not yet allowlisted in Firebase Console.
-      // NEVER retry auth/too-many-requests or other errors — retrying doubles requests and extends throttling.
       if (CONTINUE_URI_FALLBACK_CODES.has(firstCode)) {
         console.info(`[AuthEmail] Continue URI not allowlisted (${firstCode}) for uid=${uidPrefix}…; retrying once with Firebase default URL.`);
         await sendEmailVerification(user);
@@ -517,7 +618,7 @@ async function sendVerificationInternal(user, { silentGuard = false } = {}) {
     state.emailRateLimited = false;
     state.emailLastError = '';
     console.info(`[AuthEmail] Verification request accepted by Firebase Auth for uid=${uidPrefix}… cooldown=60s`);
-    return { ok: true, email: user.email, cooldownSeconds: 60 };
+    return { ok: true, email: user.email, cooldownSeconds: 60, provider: 'firebase_auth' };
   } catch (err) {
     const code = err?.code || 'unknown';
     const message = mapVerificationEmailError(err);

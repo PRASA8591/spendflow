@@ -1,0 +1,429 @@
+/**
+ * Comprehensive unit & integration contract tests for PrasaTek SpendFlow Vercel API routes.
+ * Covers all 13 requested scenarios using Node's built-in test runner (zero external deps).
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createRequestOtpHandler } = require('./auth/register/request-otp');
+const { createVerifyOtpHandler } = require('./auth/register/verify-otp');
+const { createSendVerificationHandler } = require('./auth/send-verification');
+const { createPasswordResetHandler } = require('./auth/password-reset');
+const { sendViaAppsScript } = require('./_lib/appsScriptMailer');
+const { hashOtp } = require('./_lib/otpService');
+
+const TEST_ENV = {
+  GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/test-deploy-id/exec',
+  GOOGLE_APPS_SCRIPT_SHARED_SECRET: 'test-shared-secret-value-987654',
+  OTP_HASH_SECRET: 'test-otp-hash-secret-value-abcdef123456',
+  APP_BASE_URL: 'https://prasatek-spendflow.vercel.app',
+  ALLOWED_ORIGINS: 'https://prasatek-spendflow.vercel.app'
+};
+
+function createFakeFirestore() {
+  const store = new Map();
+  const makeRef = (col, id) => {
+    const key = `${col}/${id}`;
+    return {
+      key,
+      async get() {
+        const val = store.get(key);
+        return { exists: val !== undefined, data: () => (val ? structuredClone(val) : undefined) };
+      },
+      async set(data, opts) {
+        if (opts && opts.merge && store.has(key)) {
+          store.set(key, { ...store.get(key), ...structuredClone(data) });
+        } else {
+          store.set(key, structuredClone(data));
+        }
+      },
+      async update(data) {
+        if (!store.has(key)) throw new Error('Doc does not exist');
+        store.set(key, { ...store.get(key), ...structuredClone(data) });
+      },
+      async delete() {
+        store.delete(key);
+      }
+    };
+  };
+  return {
+    _store: store,
+    collection(col) {
+      return {
+        doc(id) {
+          return makeRef(col, id);
+        },
+        async add(data) {
+          const id = `auto_${store.size + 1}`;
+          store.set(`${col}/${id}`, structuredClone(data));
+          return { id };
+        }
+      };
+    },
+    async runTransaction(fn) {
+      const tx = {
+        get: (ref) => ref.get(),
+        update: (ref, data) => {
+          const prev = store.get(ref.key) || {};
+          store.set(ref.key, { ...prev, ...structuredClone(data) });
+        }
+      };
+      return fn(tx);
+    }
+  };
+}
+
+function createFakeAuth(tokens) {
+  return {
+    async verifyIdToken(token, checkRevoked) {
+      assert.equal(checkRevoked, true);
+      const entry = tokens[token];
+      if (!entry) {
+        const err = new Error('Decoding Firebase ID token failed.');
+        err.code = 'auth/argument-error';
+        throw err;
+      }
+      if (entry instanceof Error) throw entry;
+      return entry;
+    },
+    async generateEmailVerificationLink(email) {
+      return `https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=fake_${encodeURIComponent(email)}`;
+    },
+    async generatePasswordResetLink(email) {
+      if (email === 'missing@example.com') {
+        const err = new Error('No user record');
+        err.code = 'auth/user-not-found';
+        throw err;
+      }
+      return `https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=reset_fake`;
+    }
+  };
+}
+
+function makeRes() {
+  const headers = new Map();
+  return {
+    statusCode: 200,
+    bodyText: '',
+    setHeader(k, v) { headers.set(String(k).toLowerCase(), v); },
+    getHeader(k) { return headers.get(String(k).toLowerCase()); },
+    end(chunk = '') { this.bodyText = String(chunk); },
+    json() { return this.bodyText ? JSON.parse(this.bodyText) : {}; }
+  };
+}
+
+function makeReq({ method = 'POST', headers = {}, body = {} } = {}) {
+  return {
+    method,
+    headers: { 'x-forwarded-for': '203.0.113.10', ...headers },
+    body
+  };
+}
+
+test('1-4. Firebase ID Token validation: valid, invalid, expired, revoked, missing header, spoofed body email/uid', async () => {
+  const db = createFakeFirestore();
+  const expiredErr = Object.assign(new Error('Token expired'), { code: 'auth/id-token-expired' });
+  const revokedErr = Object.assign(new Error('Token revoked'), { code: 'auth/id-token-revoked' });
+  const auth = createFakeAuth({
+    'valid-tok': { uid: 'uid_alice', email: 'alice@example.com', email_verified: false },
+    'expired-tok': expiredErr,
+    'revoked-tok': revokedErr
+  });
+
+  const capturedBodies = [];
+  const fetchImpl = async (url, init) => {
+    capturedBodies.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ ok: true, messageId: 'gas_1' }), { status: 200 });
+  };
+
+  const handler = createRequestOtpHandler({ auth, db, env: TEST_ENV, fetchImpl, now: () => 1_735_300_000_000 });
+
+  // 4. Missing Authorization header
+  let res = makeRes();
+  await handler(makeReq({ body: {} }), res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.json().error, 'missing_auth_header');
+
+  // 2. Invalid Firebase ID Token
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer bogus-tok' } }), res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.json().error, 'invalid_token');
+
+  // 3. Expired Firebase ID Token
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer expired-tok' } }), res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.json().error, 'token_expired');
+
+  // Revoked token rejected
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer revoked-tok' } }), res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.json().error, 'token_revoked');
+
+  // Spoofed email/uid in body rejected (never trusts body identity)
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer valid-tok' }, body: { email: 'victim@example.com' } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'email_mismatch');
+
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer valid-tok' }, body: { uid: 'other_uid' } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'uid_mismatch');
+
+  // 1. Valid Firebase ID Token succeeds & sends exact Apps Script payload
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer valid-tok' }, body: {} }), res);
+  assert.equal(res.statusCode, 200);
+  const data = res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.emailAccepted, true);
+  assert.equal(data.firebaseEmailVerified, false); // never auto-marked verified
+  assert.equal(capturedBodies.length, 1);
+  assert.equal(capturedBodies[0].url, TEST_ENV.GOOGLE_APPS_SCRIPT_URL);
+  assert.equal(capturedBodies[0].body.secret, TEST_ENV.GOOGLE_APPS_SCRIPT_SHARED_SECRET);
+  assert.equal(capturedBodies[0].body.to, 'alice@example.com');
+  assert.ok(capturedBodies[0].body.subject);
+  assert.ok(capturedBodies[0].body.htmlBody);
+  assert.ok(capturedBodies[0].body.textBody);
+
+  // Confirm stored OTP challenge contains ONLY hashed OTP, never plaintext 6-digit code
+  const ch = db._store.get(`otpChallenges/${data.challengeId}`);
+  assert.ok(ch);
+  assert.ok(/^[0-9a-f]{64}$/.test(ch.otpHash));
+  assert.equal(ch.otp, undefined);
+});
+
+test('5-8. Apps Script mailer: valid request, invalid recipient, unavailable/timeout, wrong shared secret, quota error', async () => {
+  // 5. Valid request
+  const okRes = await sendViaAppsScript(
+    { to: 'user@example.com', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    {
+      env: TEST_ENV,
+      fetchImpl: async () => new Response(JSON.stringify({ ok: true, id: 'm1' }), { status: 200 })
+    }
+  );
+  assert.equal(okRes.accepted, true);
+
+  // 6. Invalid recipient
+  const badTo = await sendViaAppsScript(
+    { to: 'not-an-email', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    { env: TEST_ENV, fetchImpl: async () => { throw new Error('Should not be called'); } }
+  );
+  assert.equal(badTo.accepted, false);
+  assert.equal(badTo.errorCode, 'invalid_recipient');
+
+  // 7. Apps Script unavailable / network failure
+  const netDown = await sendViaAppsScript(
+    { to: 'user@example.com', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    { env: TEST_ENV, fetchImpl: async () => { throw new Error('ECONNREFUSED'); } }
+  );
+  assert.equal(netDown.accepted, false);
+  assert.equal(netDown.errorCode, 'network_error');
+  assert.equal(netDown.statusCode, 503);
+
+  // Timeout failure
+  const timedOut = await sendViaAppsScript(
+    { to: 'user@example.com', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    {
+      env: TEST_ENV,
+      timeoutMs: 25,
+      fetchImpl: async (_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const e = new Error('aborted');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      })
+    }
+  );
+  assert.equal(timedOut.accepted, false);
+  assert.equal(timedOut.errorCode, 'timeout');
+  assert.equal(timedOut.statusCode, 504);
+
+  // 8. Wrong shared secret rejected
+  const badSecret = await sendViaAppsScript(
+    { to: 'user@example.com', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    {
+      env: TEST_ENV,
+      fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: 'Invalid secret' }), { status: 403 })
+    }
+  );
+  assert.equal(badSecret.accepted, false);
+  assert.equal(badSecret.errorCode, 'invalid_secret');
+
+  // Daily quota exceeded
+  const quota = await sendViaAppsScript(
+    { to: 'user@example.com', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    {
+      env: TEST_ENV,
+      fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: 'Service invoked too many times for one day: email' }), { status: 429 })
+    }
+  );
+  assert.equal(quota.accepted, false);
+  assert.equal(quota.errorCode, 'quota_exceeded');
+  assert.equal(quota.statusCode, 429);
+
+  // Untrusted SSRF URL blocked
+  const badUrl = await sendViaAppsScript(
+    { to: 'user@example.com', subject: 'Hello', htmlBody: '<p>Hi</p>', textBody: 'Hi' },
+    {
+      env: { ...TEST_ENV, GOOGLE_APPS_SCRIPT_URL: 'https://evil.example.com/hook' },
+      fetchImpl: async () => { throw new Error('Should not be called'); }
+    }
+  );
+  assert.equal(badUrl.accepted, false);
+  assert.equal(badUrl.errorCode, 'not_configured');
+});
+
+test('9-10. OTP expiry and duplicate/single-use enforcement (plus separate customEmailVerified)', async () => {
+  const db = createFakeFirestore();
+  const auth = createFakeAuth({
+    'tok-u1': { uid: 'u1', email: 'user1@example.com', email_verified: false }
+  });
+  let currentNow = 1_735_300_000_000;
+  const verifyHandler = createVerifyOtpHandler({ auth, db, env: TEST_ENV, now: () => currentNow });
+
+  // Seed valid challenge hashed with OTP_HASH_SECRET
+  const chId = 'ch_valid_1';
+  const otp = '482913';
+  await db.collection('otpChallenges').doc(chId).set({
+    challengeId: chId,
+    uid: 'u1',
+    purpose: 'register_verify',
+    otpHash: hashOtp(otp, chId, 'u1', TEST_ENV.OTP_HASH_SECRET),
+    attempts: 0,
+    maxAttempts: 5,
+    consumed: false,
+    expiresAtMs: currentNow + 600_000
+  });
+
+  // First use succeeds and marks customEmailVerified (NOT firebaseEmailVerified)
+  let res = makeRes();
+  await verifyHandler(makeReq({ headers: { authorization: 'Bearer tok-u1' }, body: { challengeId: chId, otp } }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().customEmailVerified, true);
+  assert.equal(res.json().firebaseEmailVerified, false);
+
+  // 10. Duplicate use fails with 409
+  res = makeRes();
+  await verifyHandler(makeReq({ headers: { authorization: 'Bearer tok-u1' }, body: { challengeId: chId, otp } }), res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.json().error, 'otp_already_used');
+
+  // 9. Expired OTP fails with 410
+  const expId = 'ch_expired_1';
+  await db.collection('otpChallenges').doc(expId).set({
+    challengeId: expId,
+    uid: 'u1',
+    purpose: 'register_verify',
+    otpHash: hashOtp('123456', expId, 'u1', TEST_ENV.OTP_HASH_SECRET),
+    attempts: 0,
+    maxAttempts: 5,
+    consumed: false,
+    expiresAtMs: currentNow + 60_000
+  });
+  currentNow += 120_000;
+  res = makeRes();
+  await verifyHandler(makeReq({ headers: { authorization: 'Bearer tok-u1' }, body: { challengeId: expId, otp: '123456' } }), res);
+  assert.equal(res.statusCode, 410);
+  assert.equal(res.json().error, 'otp_expired');
+});
+
+test('11. Resend cooldown returns 429 with Retry-After and cleans up failed delivery challenge', async () => {
+  const db = createFakeFirestore();
+  const auth = createFakeAuth({
+    'tok-cd': { uid: 'uid_cd', email: 'cooldown@example.com', email_verified: false }
+  });
+  let nowMs = 1_735_300_000_000;
+  const okFetch = async () => new Response(JSON.stringify({ ok: true, id: 'ok1' }), { status: 200 });
+  const handler = createRequestOtpHandler({ auth, db, env: TEST_ENV, fetchImpl: okFetch, now: () => nowMs });
+
+  let res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer tok-cd' } }), res);
+  assert.equal(res.statusCode, 200);
+
+  // Immediate repeat within 60s returns 429
+  nowMs += 10_000;
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer tok-cd' } }), res);
+  assert.equal(res.statusCode, 429);
+  assert.equal(res.json().error, 'resend_cooldown');
+  assert.equal(res.json().retryAfterSeconds, 50);
+  assert.equal(res.getHeader('retry-after'), '50');
+
+  // After 61s, retry succeeds
+  nowMs += 51_000;
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer tok-cd' } }), res);
+  assert.equal(res.statusCode, 200);
+
+  // Delivery failure invalidates challenge instead of falsely succeeding
+  const failHandler = createRequestOtpHandler({
+    auth,
+    db,
+    env: TEST_ENV,
+    fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: 'down' }), { status: 500 }),
+    now: () => nowMs + 70_000
+  });
+  const countBefore = Array.from(db._store.keys()).filter((k) => k.startsWith('otpChallenges/')).length;
+  res = makeRes();
+  await failHandler(makeReq({ headers: { authorization: 'Bearer tok-cd' } }), res);
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.json().emailAccepted, false);
+  const countAfter = Array.from(db._store.keys()).filter((k) => k.startsWith('otpChallenges/')).length;
+  assert.equal(countAfter, countBefore);
+});
+
+test('12-13. Android & Web client contract on send-verification and password-reset endpoints', async () => {
+  const db = createFakeFirestore();
+  const auth = createFakeAuth({
+    'tok-android': { uid: 'uid_and', email: 'android@example.com', email_verified: false },
+    'tok-web': { uid: 'uid_web', email: 'web@example.com', email_verified: false }
+  });
+  const sent = [];
+  const fetchImpl = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ ok: true, id: `m_${sent.length}` }), { status: 200 });
+  };
+  const sendVerify = createSendVerificationHandler({ auth, db, env: TEST_ENV, fetchImpl, now: () => 1_735_300_000_000 });
+  const pwdReset = createPasswordResetHandler({ auth, db, env: TEST_ENV, fetchImpl, now: () => 1_735_300_000_000 });
+
+  // 12. Android verification link request
+  let res = makeRes();
+  await sendVerify(makeReq({
+    headers: { authorization: 'Bearer tok-android', 'x-client-platform': 'android' },
+    body: {}
+  }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().emailAccepted, true);
+  assert.equal(res.json().firebaseEmailVerified, false);
+
+  // 13. Web verification link request with strict origin CORS reflection (never '*')
+  res = makeRes();
+  await sendVerify(makeReq({
+    headers: {
+      authorization: 'Bearer tok-web',
+      'x-client-platform': 'web',
+      origin: 'https://prasatek-spendflow.vercel.app'
+    },
+    body: {}
+  }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.getHeader('access-control-allow-origin'), 'https://prasatek-spendflow.vercel.app');
+
+  // Password reset hides non-existent accounts (non-enumerating)
+  res = makeRes();
+  await pwdReset(makeReq({ body: { email: 'missing@example.com' } }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().emailAccepted, false);
+
+  // Password reset delivers for valid account (from distinct client IP after non-existent probe)
+  res = makeRes();
+  await pwdReset(makeReq({ headers: { 'x-forwarded-for': '203.0.113.25' }, body: { email: 'web@example.com' } }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().emailAccepted, true);
+  assert.equal(sent.length, 3);
+});

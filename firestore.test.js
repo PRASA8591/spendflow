@@ -942,5 +942,14 @@ test("Email verification status, emailDeliveryLogs (admin read-only), and emailR
   await assertFails(adminDb.collection("emailRateLimits").doc(ALICE_UID).get());
   await assertFails(adminDb.collection("emailRateLimits").doc(ALICE_UID).delete());
   await assertFails(unauthDb.collection("emailRateLimits").doc(ALICE_UID).get());
+
+  // otpChallenges and otpRateLimits: strictly server-only (denied for everyone)
+  await assertFails(aliceDb.collection("otpChallenges").doc("ch_1").get());
+  await assertFails(aliceDb.collection("otpChallenges").doc("ch_1").set({ otpHash: "fake" }));
+  await assertFails(adminDb.collection("otpChallenges").doc("ch_1").get());
+  await assertFails(unauthDb.collection("otpChallenges").doc("ch_1").get());
+  await assertFails(aliceDb.collection("otpRateLimits").doc("rl_1").get());
+  await assertFails(adminDb.collection("otpRateLimits").doc("rl_1").set({ lastSentAtMs: 0 }));
+  await assertFails(unauthDb.collection("otpRateLimits").doc("rl_1").get());
 });
 

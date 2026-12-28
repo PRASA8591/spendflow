@@ -29,6 +29,9 @@ export const FIREBASE_CONFIG = {
 // Exact named Firestore database used by the native Android app
 export const FIRESTORE_DATABASE_ID = 'ai-studio-android-spendwis-faf74635-fc58-4c98-ab7b-446c75b101a1';
 
+// Same-origin Vercel API base URL (zero backend secrets in client code)
+export const API_BASE_URL = '';
+
 export const DEFAULT_ACCOUNT_ID = 'acc_default_cash';
 export const DEFAULT_PROFILE_ID = 'default_personal';
 export const DEFAULT_BASE_CURRENCY = 'LKR';

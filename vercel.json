@@ -20,6 +20,6 @@
     }
   ],
   "rewrites": [
-    { "source": "/((?!css/|js/|assets/|favicon\\.ico|robots\\.txt).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|css/|js/|assets/|favicon\\.ico|robots\\.txt).*)", "destination": "/index.html" }
   ]
 }

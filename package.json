@@ -1,0 +1,16 @@
+{
+  "name": "prasatek-spendflow-web-api",
+  "version": "2.6.0",
+  "private": true,
+  "description": "PrasaTek SpendFlow Vercel API backend (CommonJS, Firebase Admin SDK only — no jwks-rsa or jose)",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  },
+  "scripts": {
+    "test:api": "node --test api/auth.test.js",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-spendflow \"node --test firestore.test.js\""
+  }
+}
