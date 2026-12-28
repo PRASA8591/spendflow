@@ -37,7 +37,9 @@ function createVerifyOtpHandler(deps = {}) {
       return;
     }
 
-    const admin = deps.db ? { db: deps.db, FieldValue: deps.FieldValue || null } : getFirebaseAdmin();
+    const admin = deps.db
+      ? { auth: deps.auth || null, db: deps.db, FieldValue: deps.FieldValue || null }
+      : getFirebaseAdmin();
     const env = deps.env || process.env;
     const nowMs = typeof deps.now === 'function' ? deps.now() : Date.now();
 
@@ -46,6 +48,7 @@ function createVerifyOtpHandler(deps = {}) {
         challengeId: body.challengeId,
         otpCode: body.otp || body.code,
         uid: authUser.uid,
+        email: authUser.email,
         env,
         nowMs
       });
@@ -60,23 +63,36 @@ function createVerifyOtpHandler(deps = {}) {
         return;
       }
 
-      // Record custom OTP verification SEPARATELY from Firebase Auth's emailVerified flag.
+      // Only mark Firebase Auth emailVerified=true AFTER trusted backend OTP validation succeeded
+      let firebaseEmailVerified = Boolean(authUser.emailVerified);
+      if (!firebaseEmailVerified && admin.auth && typeof admin.auth.updateUser === 'function') {
+        try {
+          await admin.auth.updateUser(authUser.uid, { emailVerified: true });
+          firebaseEmailVerified = true;
+        } catch (updErr) {
+          console.warn(`[API:verify-otp] Could not update Firebase emailVerified (${updErr?.code || 'unknown'}) for uid=${authUser.uid.slice(0, 6)}…`);
+        }
+      }
+
       await admin.db.collection('userDirectory').doc(authUser.uid).set(
         {
           customEmailVerified: true,
           customEmailVerifiedAtMs: nowMs,
+          ...(firebaseEmailVerified ? { emailVerified: true } : {}),
           updatedAt: admin.FieldValue ? admin.FieldValue.serverTimestamp() : new Date(nowMs)
         },
         { merge: true }
       );
 
-      console.info(`[API:verify-otp] Custom OTP verified for uid=${authUser.uid.slice(0, 6)}…`);
+      console.info(`[API:verify-otp] OTP verified for uid=${authUser.uid.slice(0, 6)}… firebaseEmailVerified=${firebaseEmailVerified}`);
       sendJson(res, 200, {
         ok: true,
         verified: true,
         customEmailVerified: true,
-        firebaseEmailVerified: authUser.emailVerified,
-        message: 'Verification code confirmed. Note: Firebase Authentication emailVerified is tracked separately.'
+        firebaseEmailVerified,
+        message: firebaseEmailVerified
+          ? 'Your email address has been verified successfully!'
+          : 'Verification code confirmed. Click Refresh Status after syncing.'
       });
     } catch (err) {
       const status = err?.statusCode || 500;

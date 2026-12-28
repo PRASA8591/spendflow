@@ -6,19 +6,26 @@ import { ANDROID_BANK_SOURCES, APP_META, DEFAULT_PROFILE_ID, FIRESTORE_DATABASE_
 import {
   deleteAllCloudUserData,
   formatVerificationCooldown,
+  getOtpExpiryRemaining,
   getVerificationCooldownRemaining,
+  isOtpRequestInFlight,
+  isOtpVerifyInFlight,
   isVerificationRequestInFlight,
   refreshAuthClaims,
   refreshEmailVerificationStatus,
+  requestEmailOtp,
   saveFinanceProfile,
   saveNotificationSettings,
   sendVerificationEmailWithCooldown,
   updateUserProfile,
   upgradeGuestWithEmail,
-  upgradeGuestWithGoogle
+  upgradeGuestWithGoogle,
+  verifyEmailOtp
 } from './firebase-service.js';
 import { getBaseCurrency, notify, pushToast, state } from './state.js';
 import { el, formatDate, normalizeCurrency } from './utils.js';
+
+let otpDraftCode = '';
 
 // ---------- Notification Source Mapping (Honest Android-Only Notice) ----------
 
@@ -130,12 +137,84 @@ export function renderProfile(actions) {
     ]),
     !isGuest && user?.email ? (() => {
       const rem = getVerificationCooldownRemaining();
-      const busy = isVerificationRequestInFlight();
-      const btnLabel = busy
+      const linkBusy = isVerificationRequestInFlight();
+      const otpBusy = isOtpRequestInFlight();
+      const verifyBusy = isOtpVerifyInFlight();
+      const anyBusy = linkBusy || otpBusy;
+      const expiryRem = getOtpExpiryRemaining();
+      const otpBtnLabel = otpBusy
+        ? 'Sending…'
+        : rem > 0
+          ? `Resend Code in ${formatVerificationCooldown(rem)}`
+          : state.otpChallengeId
+            ? 'Resend Verification Code'
+            : 'Send Verification Code';
+      const linkBtnLabel = linkBusy
         ? 'Sending…'
         : rem > 0
           ? `Resend in ${formatVerificationCooldown(rem)}`
-          : 'Send Verification Email';
+          : 'Send Verification Link';
+      const otpInput = el('input', {
+        type: 'text',
+        className: 'input otp-code-input',
+        inputmode: 'numeric',
+        autocomplete: 'one-time-code',
+        maxlength: '6',
+        placeholder: '000000',
+        value: otpDraftCode,
+        'aria-label': '6-digit verification code',
+        'data-focus-id': 'otp_code_input',
+        disabled: verifyBusy
+      });
+      otpInput.addEventListener('input', () => {
+        otpInput.value = otpInput.value.replace(/\D+/g, '').slice(0, 6);
+        otpDraftCode = otpInput.value;
+      });
+
+      const otpForm = el('form', {
+        className: 'otp-verify-box',
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+          if (verifyBusy || isOtpVerifyInFlight()) return;
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Verifying…';
+          }
+          try {
+            const data = await verifyEmailOtp(state.otpChallengeId, otpInput.value);
+            otpDraftCode = '';
+            pushToast(data?.message || 'Email verified successfully!');
+          } catch (err) {
+            pushToast(err.message, 'error');
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Verify Code';
+            }
+          }
+        }
+      }, [
+        el('div', { className: 'flex justify-between items-center wrap gap-2' }, [
+          el('label', { className: 'fw-700 text-sm', text: 'Enter 6-digit verification code' }),
+          el('span', {
+            className: 'text-xs text-muted mono',
+            'data-otp-expiry': 'profile',
+            text: state.otpChallengeId
+              ? (expiryRem > 0 ? `Expires in ${formatVerificationCooldown(expiryRem)}` : 'Code expired — resend')
+              : 'Request a code to begin'
+          })
+        ]),
+        el('div', { className: 'otp-form-row' }, [
+          otpInput,
+          el('button', {
+            type: 'submit',
+            className: 'btn btn-primary btn-sm',
+            disabled: verifyBusy || !state.otpChallengeId,
+            text: verifyBusy ? 'Verifying…' : 'Verify Code'
+          })
+        ])
+      ]);
+
       return el('div', { className: 'card flex-col gap-3' }, [
         el('div', { className: 'flex justify-between items-center wrap gap-2' }, [
           el('div', {}, [
@@ -143,8 +222,8 @@ export function renderProfile(actions) {
             el('div', { className: 'text-sm text-muted', text: user.email })
           ]),
           el('span', {
-            className: `pill ${state.emailVerified ? 'pill-emerald' : 'pill-amber'}`,
-            text: state.emailVerified ? 'Verified' : 'Unverified'
+            className: `pill ${state.emailVerified ? 'pill-emerald' : state.otpVerified ? 'pill-info' : 'pill-amber'}`,
+            text: state.emailVerified ? 'Verified' : state.otpVerified ? 'Code Verified' : 'Unverified'
           })
         ]),
         el('p', {
@@ -152,27 +231,51 @@ export function renderProfile(actions) {
           style: { margin: 0 },
           text: state.emailVerified
             ? 'Your email address is verified and ready for secure account recovery.'
-            : 'Request a verification link to confirm your email inbox (check spam/junk folder), then click Refresh Status.'
+            : 'Send a 6-digit verification code to your email (check spam/junk folder), then enter it below to verify your account.'
         }),
-        !state.emailVerified && state.emailLastError ? el('p', {
-          className: `verify-note ${state.emailRateLimited ? 'warn' : 'error'}`,
-          text: state.emailLastError
+        !state.emailVerified && state.otpStatusMsg ? el('p', {
+          className: 'verify-note success',
+          text: state.otpStatusMsg
         }) : null,
+        !state.emailVerified && (state.otpErrorMsg || state.emailLastError) ? el('p', {
+          className: `verify-note ${state.emailRateLimited ? 'warn' : 'error'}`,
+          text: state.otpErrorMsg || state.emailLastError
+        }) : null,
+        !state.emailVerified ? otpForm : null,
         el('div', { className: 'flex gap-2 wrap' }, [
           !state.emailVerified ? el('button', {
             type: 'button',
             className: 'btn btn-primary btn-sm',
-            'data-verify-btn': 'profile',
-            text: btnLabel,
-            disabled: busy || rem > 0,
+            'data-otp-btn': 'profile',
+            text: otpBtnLabel,
+            disabled: anyBusy || rem > 0,
             onClick: async (e) => {
               const btn = e.currentTarget;
-              if (btn.disabled || isVerificationRequestInFlight()) return;
+              if (btn.disabled || isOtpRequestInFlight() || isVerificationRequestInFlight()) return;
+              btn.disabled = true;
+              btn.textContent = 'Sending…';
+              try {
+                await requestEmailOtp();
+                pushToast(`Verification code sent to ${user.email}. Check inbox & spam.`);
+              } catch (err) {
+                pushToast(err.message, err.rateLimited ? 'warn' : 'error');
+              }
+            }
+          }) : null,
+          !state.emailVerified ? el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            'data-verify-btn': 'profile',
+            text: linkBtnLabel,
+            disabled: anyBusy || rem > 0,
+            onClick: async (e) => {
+              const btn = e.currentTarget;
+              if (btn.disabled || isVerificationRequestInFlight() || isOtpRequestInFlight()) return;
               btn.disabled = true;
               btn.textContent = 'Sending…';
               try {
                 const res = await sendVerificationEmailWithCooldown();
-                pushToast(`Verification email requested for ${res.email}. Check inbox & spam.`);
+                pushToast(`Verification link requested for ${res.email}. Check inbox & spam.`);
               } catch (err) {
                 pushToast(err.message, err.rateLimited ? 'warn' : 'error');
               }
@@ -185,7 +288,7 @@ export function renderProfile(actions) {
             onClick: async () => {
               try {
                 const verified = await refreshEmailVerificationStatus();
-                pushToast(verified ? 'Email verified successfully!' : 'Email is still unverified. Click the link in your inbox first.', verified ? 'success' : 'warn');
+                pushToast(verified ? 'Email verified successfully!' : 'Email is still unverified. Enter the code or click the link in your inbox first.', verified ? 'success' : 'warn');
               } catch (err) {
                 pushToast(err.message, 'error');
               }

@@ -21,6 +21,14 @@ export const state = {
   emailRequestInFlight: false,
   emailLastError: '',
   emailRateLimited: false,
+  otpChallengeId: '',
+  otpExpiresAtMs: 0,
+  otpRequestInFlight: false,
+  otpVerifyInFlight: false,
+  otpStatusMsg: '',
+  otpErrorMsg: '',
+  otpVerified: false,
+  otpRedirectPending: false,
   claims: {},
   tokenMeta: null,
   directoryEntry: null,
@@ -121,6 +129,14 @@ export function resetUserData() {
   state.emailRequestInFlight = false;
   state.emailLastError = '';
   state.emailRateLimited = false;
+  state.otpChallengeId = '';
+  state.otpExpiresAtMs = 0;
+  state.otpRequestInFlight = false;
+  state.otpVerifyInFlight = false;
+  state.otpStatusMsg = '';
+  state.otpErrorMsg = '';
+  state.otpVerified = false;
+  state.otpRedirectPending = false;
   state.claims = {};
   state.tokenMeta = null;
   state.directoryEntry = null;

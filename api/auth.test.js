@@ -10,7 +10,7 @@ const { createVerifyOtpHandler } = require('./auth/register/verify-otp');
 const { createSendVerificationHandler } = require('./auth/send-verification');
 const { createPasswordResetHandler } = require('./auth/password-reset');
 const { sendViaAppsScript } = require('./_lib/appsScriptMailer');
-const { hashOtp } = require('./_lib/otpService');
+const { hashKey, hashOtp } = require('./_lib/otpService');
 
 const TEST_ENV = {
   GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/test-deploy-id/exec',
@@ -63,6 +63,13 @@ function createFakeFirestore() {
     async runTransaction(fn) {
       const tx = {
         get: (ref) => ref.get(),
+        set: (ref, data, opts) => {
+          if (opts && opts.merge && store.has(ref.key)) {
+            store.set(ref.key, { ...store.get(ref.key), ...structuredClone(data) });
+          } else {
+            store.set(ref.key, structuredClone(data));
+          }
+        },
         update: (ref, data) => {
           const prev = store.get(ref.key) || {};
           store.set(ref.key, { ...prev, ...structuredClone(data) });
@@ -74,7 +81,9 @@ function createFakeFirestore() {
 }
 
 function createFakeAuth(tokens) {
+  const updatedUsers = new Map();
   return {
+    _updatedUsers: updatedUsers,
     async verifyIdToken(token, checkRevoked) {
       assert.equal(checkRevoked, true);
       const entry = tokens[token];
@@ -85,6 +94,10 @@ function createFakeAuth(tokens) {
       }
       if (entry instanceof Error) throw entry;
       return entry;
+    },
+    async updateUser(uid, patch) {
+      updatedUsers.set(uid, { ...(updatedUsers.get(uid) || {}), ...patch });
+      return { uid, ...patch };
     },
     async generateEmailVerificationLink(email) {
       return `https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=fake_${encodeURIComponent(email)}`;
@@ -185,9 +198,10 @@ test('1-4. Firebase ID Token validation: valid, invalid, expired, revoked, missi
   assert.equal(capturedBodies[0].url, TEST_ENV.GOOGLE_APPS_SCRIPT_URL);
   assert.equal(capturedBodies[0].body.secret, TEST_ENV.GOOGLE_APPS_SCRIPT_SHARED_SECRET);
   assert.equal(capturedBodies[0].body.to, 'alice@example.com');
-  assert.ok(capturedBodies[0].body.subject);
+  assert.equal(capturedBodies[0].body.subject, 'PrasaTek SpendFlow Email Verification');
   assert.ok(capturedBodies[0].body.htmlBody);
   assert.ok(capturedBodies[0].body.textBody);
+  assert.equal(auth._updatedUsers.size, 0); // NEVER marked verified merely because email was sent
 
   // Confirm stored OTP challenge contains ONLY hashed OTP, never plaintext 6-digit code
   const ch = db._store.get(`otpChallenges/${data.challengeId}`);
@@ -278,10 +292,11 @@ test('5-8. Apps Script mailer: valid request, invalid recipient, unavailable/tim
   assert.equal(badUrl.errorCode, 'not_configured');
 });
 
-test('9-10. OTP expiry and duplicate/single-use enforcement (plus separate customEmailVerified)', async () => {
+test('9-10. OTP expiry, emailHash binding, single-use enforcement, and trusted post-OTP Firebase verification', async () => {
   const db = createFakeFirestore();
   const auth = createFakeAuth({
-    'tok-u1': { uid: 'u1', email: 'user1@example.com', email_verified: false }
+    'tok-u1': { uid: 'u1', email: 'user1@example.com', email_verified: false },
+    'tok-u1-changed': { uid: 'u1', email: 'other@example.com', email_verified: false }
   });
   let currentNow = 1_735_300_000_000;
   const verifyHandler = createVerifyOtpHandler({ auth, db, env: TEST_ENV, now: () => currentNow });
@@ -292,6 +307,7 @@ test('9-10. OTP expiry and duplicate/single-use enforcement (plus separate custo
   await db.collection('otpChallenges').doc(chId).set({
     challengeId: chId,
     uid: 'u1',
+    emailHash: hashKey('recipient', 'user1@example.com', TEST_ENV.OTP_HASH_SECRET),
     purpose: 'register_verify',
     otpHash: hashOtp(otp, chId, 'u1', TEST_ENV.OTP_HASH_SECRET),
     attempts: 0,
@@ -300,12 +316,20 @@ test('9-10. OTP expiry and duplicate/single-use enforcement (plus separate custo
     expiresAtMs: currentNow + 600_000
   });
 
-  // First use succeeds and marks customEmailVerified (NOT firebaseEmailVerified)
+  // Email change mismatch rejected BEFORE consuming the code
   let res = makeRes();
+  await verifyHandler(makeReq({ headers: { authorization: 'Bearer tok-u1-changed' }, body: { challengeId: chId, otp } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'email_mismatch');
+  assert.equal(auth._updatedUsers.size, 0);
+
+  // First valid use succeeds, marks customEmailVerified AND calls Admin updateUser({ emailVerified: true })
+  res = makeRes();
   await verifyHandler(makeReq({ headers: { authorization: 'Bearer tok-u1' }, body: { challengeId: chId, otp } }), res);
   assert.equal(res.statusCode, 200);
   assert.equal(res.json().customEmailVerified, true);
-  assert.equal(res.json().firebaseEmailVerified, false);
+  assert.equal(res.json().firebaseEmailVerified, true);
+  assert.deepEqual(auth._updatedUsers.get('u1'), { emailVerified: true });
 
   // 10. Duplicate use fails with 409
   res = makeRes();
@@ -318,6 +342,7 @@ test('9-10. OTP expiry and duplicate/single-use enforcement (plus separate custo
   await db.collection('otpChallenges').doc(expId).set({
     challengeId: expId,
     uid: 'u1',
+    emailHash: hashKey('recipient', 'user1@example.com', TEST_ENV.OTP_HASH_SECRET),
     purpose: 'register_verify',
     otpHash: hashOtp('123456', expId, 'u1', TEST_ENV.OTP_HASH_SECRET),
     attempts: 0,

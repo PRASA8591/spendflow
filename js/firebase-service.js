@@ -273,6 +273,9 @@ export function startAuthListener(onReady) {
     state.user = user;
     state.emailVerified = Boolean(user.emailVerified);
     state.emailCooldownUntil = readPersistedCooldownUntil(user.uid);
+    const savedOtp = readPersistedOtpChallenge(user.uid);
+    state.otpChallengeId = savedOtp.challengeId;
+    state.otpExpiresAtMs = savedOtp.expiresAtMs;
     state.claimVerifying = true;
     state.claimVerified = false;
     state.authReady = true;
@@ -331,15 +334,24 @@ export async function loginWithEmail(email, password) {
 }
 
 export async function registerWithEmail(displayName, email, password) {
-  const res = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  state.otpRedirectPending = true;
+  let res;
+  try {
+    res = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  } catch (err) {
+    state.otpRedirectPending = false;
+    throw err;
+  }
   const name = cleanStr(displayName, 80) || 'PrasaTek SpendFlow User';
   await updateProfile(res.user, { displayName: name });
   await ensureProfileDoc(res.user, name);
-  const sendRes = await sendVerificationInternal(res.user, { silentGuard: true });
-  if (sendRes.ok) {
+  const otpRes = await requestEmailOtpInternal(res.user, { silentGuard: true, allowLinkFallback: true });
+  if (otpRes.ok && otpRes.mode === 'otp') {
+    pushToast(`Verification code sent to ${res.user.email}. Enter the 6-digit code to verify.`);
+  } else if (otpRes.ok && otpRes.mode === 'link') {
     pushToast(`Verification email requested for ${res.user.email}. Check inbox & spam.`);
   } else {
-    pushToast(`Account created, but verification email was not sent: ${sendRes.message}`, 'warn');
+    pushToast(`Account created, but verification email was not sent: ${otpRes.message}`, 'warn');
   }
   return res.user;
 }
@@ -366,11 +378,13 @@ export async function upgradeGuestWithEmail(email, password, displayName) {
     await updateProfile(res.user, { displayName: cleanStr(displayName, 80) });
   }
   await updateUserProfile({ displayName: displayName || res.user.displayName || 'PrasaTek SpendFlow User', email: email.trim() });
-  const sendRes = await sendVerificationInternal(res.user, { silentGuard: true });
-  if (sendRes.ok) {
+  const otpRes = await requestEmailOtpInternal(res.user, { silentGuard: true, allowLinkFallback: true });
+  if (otpRes.ok && otpRes.mode === 'otp') {
+    pushToast(`Verification code sent to ${res.user.email}. Enter the 6-digit code to verify.`);
+  } else if (otpRes.ok && otpRes.mode === 'link') {
     pushToast(`Verification email requested for ${res.user.email}. Check inbox & spam.`);
   } else {
-    pushToast(`Account upgraded, but verification email was not sent: ${sendRes.message}`, 'warn');
+    pushToast(`Account upgraded, but verification email was not sent: ${otpRes.message}`, 'warn');
   }
   return res.user;
 }
@@ -385,7 +399,25 @@ export async function upgradeGuestWithGoogle() {
 }
 
 export async function sendPasswordReset(email) {
-  await sendPasswordResetEmail(auth, email.trim());
+  const cleanEmail = String(email || '').trim();
+  if (!cleanEmail) throw new Error('Please enter your email address.');
+  try {
+    const apiRes = await callAuthApi('/api/auth/password-reset', { email: cleanEmail }, { requireAuth: false });
+    if (apiRes.isJson) {
+      if (apiRes.ok) return apiRes.data;
+      if (apiRes.status === 429) {
+        throw Object.assign(new Error(apiRes.data?.message || 'Too many requests. Please wait before trying again.'), { code: 'auth/too-many-requests' });
+      }
+      if (apiRes.status !== 404 && apiRes.data?.error !== 'not_configured') {
+        throw Object.assign(new Error(apiRes.data?.message || 'Unable to send password reset email.'), { code: apiRes.data?.error || 'reset_failed' });
+      }
+    }
+  } catch (err) {
+    if (err?.code === 'auth/too-many-requests' || err?.code === 'reset_failed' || err?.code === 'invalid_recipient') {
+      throw err;
+    }
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 const VERIFY_COOLDOWN_MS = 60_000;
@@ -463,60 +495,256 @@ function mapVerificationEmailError(err) {
   return err?.message || 'Unable to send verification email right now. Please try again later.';
 }
 
-async function callAuthApi(path, body = {}, { requireAuth = true } = {}) {
+const otpInFlightUids = new Set();
+
+function otpChallengeStorageKey(uid) {
+  return `spendflow_otp_ch_${uid}`;
+}
+
+function readPersistedOtpChallenge(uid) {
+  if (!uid) return { challengeId: '', expiresAtMs: 0 };
+  try {
+    const raw = sessionStorage.getItem(otpChallengeStorageKey(uid));
+    if (!raw) return { challengeId: '', expiresAtMs: 0 };
+    const parsed = JSON.parse(raw);
+    const challengeId = typeof parsed?.challengeId === 'string' ? parsed.challengeId : '';
+    const expiresAtMs = Number(parsed?.expiresAtMs || 0);
+    if (!challengeId || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+      sessionStorage.removeItem(otpChallengeStorageKey(uid));
+      return { challengeId: '', expiresAtMs: 0 };
+    }
+    return { challengeId, expiresAtMs };
+  } catch {
+    return { challengeId: '', expiresAtMs: 0 };
+  }
+}
+
+function persistOtpChallenge(uid, challengeId, expiresAtMs) {
+  state.otpChallengeId = challengeId || '';
+  state.otpExpiresAtMs = Number(expiresAtMs || 0);
+  if (!uid) return;
+  try {
+    if (challengeId && expiresAtMs > Date.now()) {
+      sessionStorage.setItem(otpChallengeStorageKey(uid), JSON.stringify({ challengeId, expiresAtMs }));
+    } else {
+      sessionStorage.removeItem(otpChallengeStorageKey(uid));
+    }
+  } catch {}
+}
+
+export function getOtpExpiryRemaining() {
+  const rem = Number(state.otpExpiresAtMs || 0) - Date.now();
+  return rem > 0 ? Math.ceil(rem / 1000) : 0;
+}
+
+export function isOtpRequestInFlight() {
+  const uid = auth.currentUser?.uid || state.user?.uid || '';
+  return Boolean(state.otpRequestInFlight || (uid && otpInFlightUids.has(uid)));
+}
+
+export function isOtpVerifyInFlight() {
+  return Boolean(state.otpVerifyInFlight);
+}
+
+async function callAuthApi(path, body = {}, { requireAuth = true, retryOnExpired = true } = {}) {
   const user = auth.currentUser;
   if (requireAuth && !user) {
     throw Object.assign(new Error('Please sign in first.'), { code: 'unauthenticated', statusCode: 401 });
   }
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Client-Platform': 'web'
+  const doFetch = async (forceRefreshToken) => {
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Client-Platform': 'web'
+    };
+    if (user) {
+      const token = await user.getIdToken(forceRefreshToken);
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const url = `${API_BASE_URL}${path}`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body || {})
+    });
+    const contentType = String(response.headers.get('content-type') || '');
+    const data = contentType.includes('application/json') ? await response.json().catch(() => ({})) : {};
+    return { status: response.status, ok: response.ok && data?.ok === true, data, isJson: contentType.includes('application/json') };
   };
-  if (user) {
-    const token = await user.getIdToken(false);
-    headers.Authorization = `Bearer ${token}`;
+
+  let res = await doFetch(false);
+  if (retryOnExpired && user && res.status === 401 && res.data?.error === 'token_expired') {
+    res = await doFetch(true);
   }
-  const url = `${API_BASE_URL}${path}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body || {})
-  });
-  const contentType = String(response.headers.get('content-type') || '');
-  const data = contentType.includes('application/json') ? await response.json().catch(() => ({})) : {};
-  return { status: response.status, ok: response.ok && data?.ok === true, data, isJson: contentType.includes('application/json') };
+  return res;
+}
+
+async function requestEmailOtpInternal(user, { silentGuard = false, allowLinkFallback = false } = {}) {
+  if (!user) return { ok: false, code: 'no-user', message: 'Please sign in first.' };
+  const uid = user.uid;
+  if (!user.email) return { ok: false, code: 'no-email', message: 'This account does not have an email address.' };
+  if (user.emailVerified) {
+    state.emailVerified = true;
+    state.otpStatusMsg = '';
+    state.otpErrorMsg = '';
+    persistOtpChallenge(uid, '', 0);
+    notify();
+    return { ok: false, code: 'already-verified', message: 'Your email address is already verified.' };
+  }
+  if (otpInFlightUids.has(uid) || verificationInFlightUids.has(uid)) {
+    return { ok: false, code: 'in-flight', message: 'A verification request is already in progress. Please wait.' };
+  }
+  const wait = getVerificationCooldownRemaining(uid);
+  if (wait > 0 && !silentGuard) {
+    const label = formatVerificationCooldown(wait);
+    return {
+      ok: false,
+      code: 'cooldown',
+      cooldownSeconds: wait,
+      message: `Please wait ${label} before requesting another verification code.`
+    };
+  }
+
+  otpInFlightUids.add(uid);
+  state.otpRequestInFlight = true;
+  state.otpErrorMsg = '';
+  state.otpStatusMsg = '';
+  notify();
+
+  try {
+    const res = await callAuthApi('/api/auth/register/request-otp', {}, { requireAuth: true });
+    if (res.isJson && res.ok && res.data?.alreadyVerified) {
+      state.emailVerified = true;
+      persistOtpChallenge(uid, '', 0);
+      return { ok: false, code: 'already-verified', message: 'Your email address is already verified.' };
+    }
+    if (res.isJson && res.ok && res.data?.emailAccepted && res.data?.challengeId) {
+      const cdSec = Number(res.data.cooldownSeconds || 60);
+      const expSec = Number(res.data.expiresInSeconds || 600);
+      persistCooldownUntil(uid, Date.now() + cdSec * 1000);
+      persistOtpChallenge(uid, res.data.challengeId, Date.now() + expSec * 1000);
+      state.emailRateLimited = false;
+      state.emailLastError = '';
+      state.otpStatusMsg = `A 6-digit verification code was sent to ${user.email}. Check your inbox and spam folder.`;
+      state.otpErrorMsg = '';
+      return { ok: true, mode: 'otp', email: user.email, cooldownSeconds: cdSec, expiresInSeconds: expSec, data: res.data };
+    }
+    if (res.status === 429) {
+      const waitSec = Number(res.data?.retryAfterSeconds || 60);
+      const msg = res.data?.message || `Please wait ${waitSec} seconds before requesting another code.`;
+      persistCooldownUntil(uid, Date.now() + waitSec * 1000);
+      state.emailRateLimited = true;
+      state.emailLastError = msg;
+      state.otpErrorMsg = msg;
+      return { ok: false, code: 'rate_limited', rateLimited: true, retryAfterSeconds: waitSec, message: msg };
+    }
+
+    const backendUnavailable = !res.isJson || res.status === 404 || res.data?.error === 'not_configured';
+    if (allowLinkFallback && backendUnavailable) {
+      otpInFlightUids.delete(uid);
+      state.otpRequestInFlight = false;
+      const linkRes = await sendVerificationInternal(user, { silentGuard });
+      if (linkRes.ok) {
+        return { ...linkRes, mode: 'link' };
+      }
+      return { ...linkRes, mode: 'link' };
+    }
+
+    const msg = res.data?.message || (backendUnavailable
+      ? 'OTP email service is not deployed or configured on this host yet. Use Send Verification Link below.'
+      : 'Unable to send verification code right now.');
+    state.otpErrorMsg = msg;
+    return { ok: false, code: res.data?.error || 'request_failed', message: msg };
+  } catch (err) {
+    if (allowLinkFallback) {
+      otpInFlightUids.delete(uid);
+      state.otpRequestInFlight = false;
+      const linkRes = await sendVerificationInternal(user, { silentGuard });
+      return { ...linkRes, mode: 'link' };
+    }
+    const msg = err?.message || 'Network error while requesting verification code.';
+    state.otpErrorMsg = msg;
+    return { ok: false, code: err?.code || 'network_error', message: msg };
+  } finally {
+    otpInFlightUids.delete(uid);
+    state.otpRequestInFlight = false;
+    notify();
+  }
 }
 
 export async function requestEmailOtp() {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in first.');
-  const res = await callAuthApi('/api/auth/register/request-otp', {}, { requireAuth: true });
-  if (res.status === 429) {
-    const wait = Number(res.data?.retryAfterSeconds || 60);
-    persistCooldownUntil(user.uid, Date.now() + wait * 1000);
-    state.emailRateLimited = true;
-    state.emailLastError = res.data?.message || `Please wait ${wait} seconds before requesting another code.`;
-    notify();
-    throw Object.assign(new Error(state.emailLastError), { code: 'rate_limited', rateLimited: true, retryAfterSeconds: wait });
-  }
+  const res = await requestEmailOtpInternal(auth.currentUser, { silentGuard: false, allowLinkFallback: false });
   if (!res.ok) {
-    throw Object.assign(new Error(res.data?.message || 'Unable to request verification code.'), { code: res.data?.error || 'request_failed' });
-  }
-  if (res.data?.emailAccepted) {
-    persistCooldownUntil(user.uid, Date.now() + Number(res.data.cooldownSeconds || 60) * 1000);
-    state.emailRateLimited = false;
-    state.emailLastError = '';
-    notify();
+    const err = new Error(res.message);
+    err.code = res.code;
+    err.rateLimited = Boolean(res.rateLimited);
+    err.retryAfterSeconds = res.retryAfterSeconds || 0;
+    throw err;
   }
   return res.data;
 }
 
 export async function verifyEmailOtp(challengeId, otpCode) {
-  const res = await callAuthApi('/api/auth/register/verify-otp', { challengeId, otp: otpCode }, { requireAuth: true });
-  if (!res.ok) {
-    throw Object.assign(new Error(res.data?.message || 'Verification failed.'), { code: res.data?.error || 'verify_failed' });
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  if (state.otpVerifyInFlight) {
+    throw Object.assign(new Error('Verification is already in progress. Please wait.'), { code: 'in-flight' });
   }
-  return res.data;
+  const cleanChallengeId = String(challengeId || state.otpChallengeId || '').trim();
+  const cleanOtp = String(otpCode || '').trim();
+  if (!cleanChallengeId) {
+    const msg = 'Please request a verification code first.';
+    state.otpErrorMsg = msg;
+    notify();
+    throw Object.assign(new Error(msg), { code: 'missing_challenge' });
+  }
+  if (!/^\d{6}$/.test(cleanOtp)) {
+    const msg = 'Enter the exact 6-digit numeric verification code.';
+    state.otpErrorMsg = msg;
+    notify();
+    throw Object.assign(new Error(msg), { code: 'invalid_input' });
+  }
+
+  state.otpVerifyInFlight = true;
+  state.otpErrorMsg = '';
+  state.otpStatusMsg = '';
+  notify();
+
+  try {
+    const res = await callAuthApi('/api/auth/register/verify-otp', { challengeId: cleanChallengeId, otp: cleanOtp }, { requireAuth: true });
+    if (!res.ok) {
+      const errCode = res.data?.error || 'verify_failed';
+      if (errCode === 'otp_expired' || errCode === 'otp_already_used' || errCode === 'too_many_attempts') {
+        persistOtpChallenge(user.uid, '', 0);
+      }
+      const msg = res.data?.message || 'Verification failed. Please check the code and try again.';
+      state.otpErrorMsg = msg;
+      throw Object.assign(new Error(msg), { code: errCode });
+    }
+
+    persistOtpChallenge(user.uid, '', 0);
+    state.otpVerified = true;
+    state.emailRateLimited = false;
+    state.emailLastError = '';
+    state.otpErrorMsg = '';
+    state.otpStatusMsg = res.data?.message || 'Your email address has been verified!';
+
+    try {
+      await user.reload();
+      await user.getIdToken(true);
+    } catch {}
+    const refreshedVerified = Boolean(auth.currentUser?.emailVerified || res.data?.firebaseEmailVerified);
+    state.emailVerified = refreshedVerified;
+    if (state.claims) {
+      state.claims = { ...state.claims, emailVerified: refreshedVerified };
+    }
+    try {
+      await syncUserDirectoryEntry(auth.currentUser || user);
+    } catch {}
+    return res.data;
+  } finally {
+    state.otpVerifyInFlight = false;
+    notify();
+  }
 }
 
 export async function sendPasswordResetViaBackend(email) {
@@ -692,6 +920,8 @@ export async function handleEmailVerificationActionCode(oobCode) {
 }
 
 export async function logoutUser() {
+  const uid = auth.currentUser?.uid || state.user?.uid || '';
+  if (uid) persistOtpChallenge(uid, '', 0);
   detachListeners();
   await signOut(auth);
   resetUserData();

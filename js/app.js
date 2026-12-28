@@ -8,8 +8,10 @@ import {
   completeFirstLoginPasswordChange,
   createTransfer,
   formatVerificationCooldown,
+  getOtpExpiryRemaining,
   getVerificationCooldownRemaining,
   handleEmailVerificationActionCode,
+  isOtpRequestInFlight,
   isVerificationRequestInFlight,
   loginAsGuest,
   loginWithEmail,
@@ -690,7 +692,7 @@ function renderAuthView() {
           authMode === 'register' ? el('div', { className: 'field' }, [el('label', { text: 'Full Name' }), nameIn]) : null,
           el('div', { className: 'field' }, [el('label', { text: 'Email Address' }), emailIn]),
           authMode !== 'reset' ? el('div', { className: 'field' }, [el('label', { text: 'Password' }), passIn]) : null,
-          el('button', { type: 'submit', className: 'btn btn-primary w-full', disabled: authBusy, text: authBusy ? 'Please wait…' : authMode === 'login' ? 'Sign In' : authMode === 'register' ? 'Create Account' : 'Send Reset Link' })
+          el('button', { type: 'submit', className: 'btn btn-primary w-full', disabled: authBusy, text: authBusy ? 'Please wait…' : authMode === 'login' ? 'Sign In' : authMode === 'register' ? 'Create Account & Send Code' : 'Send Reset Link' })
         ]),
         authMode === 'login' ? el('div', { className: 'mt-2', style: { textAlign: 'right' } }, [
           el('button', { type: 'button', className: 'btn btn-sm', style: { color: 'var(--primary)', background: 'transparent' }, text: 'Forgot password?', onClick: () => { authMode = 'reset'; authError = ''; notify(); } })
@@ -885,12 +887,19 @@ function renderAppShell() {
     el('button', { className: `bottom-nav-btn ${state.route === 'profile' ? 'active' : ''}`, onClick: () => navigate('profile') }, [el('span', { text: '◉' }), el('span', { text: 'Profile' })])
   ]);
 
+  const pendingOtpBanner = state.user && !state.user.isAnonymous && state.user.email && !state.emailVerified && state.otpChallengeId && state.route !== 'profile'
+    ? el('div', { className: 'banner banner-emerald mb-4', style: { alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' } }, [
+        el('div', { className: 'text-sm fw-600', text: `Verification code sent to ${state.user.email}. Enter your 6-digit code to finish verifying.` }),
+        el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'Verify Email', onClick: () => navigate('profile') })
+      ])
+    : null;
+
   return el('div', { className: 'app-shell' }, [
     scrim,
     sidebar,
     el('div', { className: 'main-column' }, [
       topbar,
-      el('main', { className: 'page-content' }, [renderCurrentPage()])
+      el('main', { className: 'page-content' }, [pendingOtpBanner, renderCurrentPage()])
     ]),
     bottomNav
   ]);
@@ -1007,26 +1016,55 @@ function render() {
   }
 })();
 
-// Lightweight 1s DOM countdown updater for email verification buttons (avoids full re-renders)
+// Lightweight 1s DOM countdown updater for email verification & OTP buttons (avoids full re-renders)
 function updateVerifyButtonsCountdown() {
-  const buttons = document.querySelectorAll('[data-verify-btn]');
-  if (!buttons.length) return;
-  const inFlight = isVerificationRequestInFlight();
+  const linkBusy = isVerificationRequestInFlight();
+  const otpBusy = isOtpRequestInFlight();
+  const anyBusy = linkBusy || otpBusy;
   const rem = getVerificationCooldownRemaining();
-  const label = inFlight
+
+  const buttons = document.querySelectorAll('[data-verify-btn]');
+  const linkLabel = linkBusy
     ? 'Sending…'
     : rem > 0
       ? `Resend in ${formatVerificationCooldown(rem)}`
-      : 'Send Verification Email';
+      : 'Send Verification Link';
   for (const btn of buttons) {
-    btn.disabled = inFlight || rem > 0;
-    if (btn.textContent !== label) btn.textContent = label;
+    btn.disabled = anyBusy || rem > 0;
+    if (btn.textContent !== linkLabel) btn.textContent = linkLabel;
+  }
+
+  const otpButtons = document.querySelectorAll('[data-otp-btn]');
+  const otpLabel = otpBusy
+    ? 'Sending…'
+    : rem > 0
+      ? `Resend Code in ${formatVerificationCooldown(rem)}`
+      : state.otpChallengeId
+        ? 'Resend Verification Code'
+        : 'Send Verification Code';
+  for (const btn of otpButtons) {
+    btn.disabled = anyBusy || rem > 0;
+    if (btn.textContent !== otpLabel) btn.textContent = otpLabel;
+  }
+
+  const expiryLabels = document.querySelectorAll('[data-otp-expiry]');
+  if (expiryLabels.length && state.otpChallengeId) {
+    const exp = getOtpExpiryRemaining();
+    const expText = exp > 0 ? `Expires in ${formatVerificationCooldown(exp)}` : 'Code expired — resend';
+    for (const node of expiryLabels) {
+      if (node.textContent !== expText) node.textContent = expText;
+    }
   }
 }
 
 setInterval(() => {
   if (!state.user || state.emailVerified) return;
-  if (getVerificationCooldownRemaining() > 0 || document.querySelector('[data-verify-btn]:disabled')) {
+  if (
+    getVerificationCooldownRemaining() > 0 ||
+    getOtpExpiryRemaining() > 0 ||
+    document.querySelector('[data-verify-btn]:disabled') ||
+    document.querySelector('[data-otp-btn]:disabled')
+  ) {
     updateVerifyButtonsCountdown();
   }
 }, 1000);
@@ -1040,6 +1078,12 @@ startAuthListener((authInfo) => {
     return;
   }
   const hashRoute = (window.location.hash || '').replace(/^#\/?/, '').trim();
+  if (state.otpRedirectPending && !authInfo.isSuperAdmin && !state.emailVerified) {
+    state.otpRedirectPending = false;
+    navigate('profile');
+    return;
+  }
+  state.otpRedirectPending = false;
   if (authInfo.isSuperAdmin) {
     // Verified Super Admin lands directly on the Admin Panel after login
     if (!hashRoute || hashRoute === 'dashboard' || hashRoute === 'admin') {

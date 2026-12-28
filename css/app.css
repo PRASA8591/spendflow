@@ -356,6 +356,41 @@
   border-color: rgba(220, 38, 38, 0.28);
 }
 
+.verify-note.success {
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.otp-verify-box {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--outline);
+  background: var(--surface-variant);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.otp-form-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.otp-code-input {
+  flex: 1 1 150px;
+  max-width: 210px;
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-align: center;
+  min-height: 40px;
+  padding: 6px 10px;
+}
+
 @media (max-width: 1023px) {
   .topbar-signout-btn {
     padding: 0 8px;

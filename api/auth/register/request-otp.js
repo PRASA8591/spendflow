@@ -123,7 +123,7 @@ function createRequestOtpHandler(deps = {}) {
       const delivery = await sendViaAppsScript(
         {
           to: recipient,
-          subject: 'PrasaTek SpendFlow — Email Verification Code',
+          subject: 'PrasaTek SpendFlow Email Verification',
           htmlBody,
           textBody,
           type: 'register_otp',

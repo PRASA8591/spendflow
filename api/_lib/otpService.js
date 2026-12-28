@@ -53,38 +53,62 @@ function hashesEqual(a, b) {
 
 async function checkAndRecordRateLimit(db, docId, { cooldownMs, maxPerHour, nowMs }) {
   const ref = db.collection('otpRateLimits').doc(docId);
+  const evaluate = (data) => {
+    const lastSentAtMs = Number(data.lastSentAtMs || 0);
+    const recent = Array.isArray(data.sentTimestamps)
+      ? data.sentTimestamps.filter((ts) => Number.isFinite(ts) && ts > nowMs - HOUR_MS)
+      : [];
+
+    if (cooldownMs > 0 && lastSentAtMs + cooldownMs > nowMs) {
+      return {
+        allowed: false,
+        reason: 'cooldown',
+        retryAfterSeconds: Math.ceil((lastSentAtMs + cooldownMs - nowMs) / 1000)
+      };
+    }
+    if (maxPerHour > 0 && recent.length >= maxPerHour) {
+      const oldest = Math.min(...recent);
+      return {
+        allowed: false,
+        reason: 'hourly_limit',
+        retryAfterSeconds: Math.max(60, Math.ceil((oldest + HOUR_MS - nowMs) / 1000))
+      };
+    }
+
+    recent.push(nowMs);
+    return {
+      allowed: true,
+      retryAfterSeconds: 0,
+      nextDoc: {
+        lastSentAtMs: nowMs,
+        sentTimestamps: recent.slice(-maxPerHour - 2),
+        updatedAtMs: nowMs
+      }
+    };
+  };
+
+  if (typeof db.runTransaction === 'function') {
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists ? snap.data() || {} : {};
+      const decision = evaluate(data);
+      if (!decision.allowed) return decision;
+      if (typeof tx.set === 'function') {
+        tx.set(ref, decision.nextDoc, { merge: true });
+      } else if (snap.exists) {
+        tx.update(ref, decision.nextDoc);
+      } else {
+        await ref.set(decision.nextDoc, { merge: true });
+      }
+      return { allowed: true, retryAfterSeconds: 0 };
+    });
+  }
+
   const snap = await ref.get();
   const data = snap.exists ? snap.data() || {} : {};
-  const lastSentAtMs = Number(data.lastSentAtMs || 0);
-  const recent = Array.isArray(data.sentTimestamps)
-    ? data.sentTimestamps.filter((ts) => Number.isFinite(ts) && ts > nowMs - HOUR_MS)
-    : [];
-
-  if (cooldownMs > 0 && lastSentAtMs + cooldownMs > nowMs) {
-    return {
-      allowed: false,
-      reason: 'cooldown',
-      retryAfterSeconds: Math.ceil((lastSentAtMs + cooldownMs - nowMs) / 1000)
-    };
-  }
-  if (maxPerHour > 0 && recent.length >= maxPerHour) {
-    const oldest = Math.min(...recent);
-    return {
-      allowed: false,
-      reason: 'hourly_limit',
-      retryAfterSeconds: Math.max(60, Math.ceil((oldest + HOUR_MS - nowMs) / 1000))
-    };
-  }
-
-  recent.push(nowMs);
-  await ref.set(
-    {
-      lastSentAtMs: nowMs,
-      sentTimestamps: recent.slice(-maxPerHour - 2),
-      updatedAtMs: nowMs
-    },
-    { merge: true }
-  );
+  const decision = evaluate(data);
+  if (!decision.allowed) return decision;
+  await ref.set(decision.nextDoc, { merge: true });
   return { allowed: true, retryAfterSeconds: 0 };
 }
 
@@ -142,7 +166,7 @@ async function deleteOtpChallenge(db, challengeId) {
   }
 }
 
-async function verifyAndConsumeOtp(db, { challengeId, otpCode, uid, env = process.env, nowMs = Date.now() }) {
+async function verifyAndConsumeOtp(db, { challengeId, otpCode, uid, email = '', env = process.env, nowMs = Date.now() }) {
   const secret = getOtpSecret(env);
   const cleanId = String(challengeId || '').trim();
   const cleanOtp = String(otpCode || '').trim();
@@ -159,6 +183,12 @@ async function verifyAndConsumeOtp(db, { challengeId, otpCode, uid, env = proces
     const data = snap.data() || {};
     if (data.uid !== uid) {
       return { ok: false, errorCode: 'challenge_mismatch', statusCode: 403, message: 'Verification code does not belong to this account.' };
+    }
+    if (email && data.emailHash) {
+      const expectedEmailHash = hashKey('recipient', email, secret);
+      if (data.emailHash !== expectedEmailHash) {
+        return { ok: false, errorCode: 'email_mismatch', statusCode: 403, message: 'Verification code does not match your current account email.' };
+      }
     }
     if (data.consumed === true) {
       return { ok: false, errorCode: 'otp_already_used', statusCode: 409, message: 'This verification code has already been used.' };
@@ -203,6 +233,7 @@ module.exports = {
   OTP_MAX_ATTEMPTS,
   getOtpSecret,
   generateSecureOtp,
+  hashKey,
   hashOtp,
   hashesEqual,
   enforceRequestRateLimits,
