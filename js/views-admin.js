@@ -1,7 +1,8 @@
 /**
  * PrasaTek SpendFlow — Super Admin Panel
- * Accessible ONLY when Firebase Auth JWT custom claim (superAdmin == true || role == 'super_admin')
- * is verified on the token AND enforced server-side by firestore.rules.
+ * Accessible ONLY when verified via Firebase Auth JWT custom claim or
+ * server-protected Firestore users/{uid} ({ admin: true, role: "superadmin" })
+ * AND enforced server-side by firestore.rules.
  */
 
 import { APP_META, DEFAULT_BASE_CURRENCY, FIREBASE_CONFIG, FIRESTORE_DATABASE_ID, SUPPORTED_CURRENCIES } from './config.js';
@@ -11,6 +12,7 @@ import {
   refreshAuthClaims,
   saveAnnouncement,
   saveSystemConfig,
+  sendAdminPasswordReset,
   updateDirectoryUserRoleNote,
   updateDirectoryUserStatus
 } from './firebase-service.js';
@@ -20,10 +22,11 @@ import { downloadCsv, el, formatDate } from './utils.js';
 const ADMIN_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'users', label: 'User Directory' },
+  { id: 'sync', label: 'Sync Monitoring' },
   { id: 'announcements', label: 'Announcements' },
-  { id: 'config', label: 'System Config' },
-  { id: 'audit', label: 'Audit Logs' },
-  { id: 'claims', label: 'Claim Verification' }
+  { id: 'config', label: 'System & Settings' },
+  { id: 'audit', label: 'Security Logs' },
+  { id: 'claims', label: 'Role Verification' }
 ];
 
 function formatTs(ts) {
@@ -82,7 +85,7 @@ function renderOverview(actions) {
     el('div', { className: 'grid-2' }, [
       el('div', { className: 'card flex-col gap-3' }, [
         el('h2', { className: 'card-title', text: 'Platform Health & Role Gate' }),
-        el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Verified Role Claim' }), el('span', { className: 'pill pill-emerald', text: 'SUPER ADMIN' })]),
+        el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Verified Authorization' }), el('span', { className: 'pill pill-emerald', text: state.roleSource === 'both' ? 'CLAIM + USER DOC' : state.roleSource === 'firestore_user_doc' ? 'USERS/{UID} DOC' : 'CUSTOM CLAIM' })]),
         el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Maintenance Mode' }), el('span', { className: `pill ${cfg?.maintenanceMode ? 'pill-amber' : 'pill-emerald'}`, text: cfg?.maintenanceMode ? 'Enabled' : 'Normal' })]),
         el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Default Currency' }), el('span', { className: 'pill pill-muted mono', text: cfg?.defaultCurrency || DEFAULT_BASE_CURRENCY })]),
         el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Min Supported Version' }), el('span', { className: 'mono text-sm', text: cfg?.minSupportedVersion || APP_META.version })]),
@@ -94,7 +97,8 @@ function renderOverview(actions) {
         el('div', { className: 'flex gap-2 wrap' }, [
           el('button', { className: 'btn btn-primary btn-sm', text: '+ New Announcement', onClick: () => { state.adminTab = 'announcements'; notify(); } }),
           el('button', { className: 'btn btn-outline btn-sm', text: 'Manage Users', onClick: () => { state.adminTab = 'users'; notify(); } }),
-          el('button', { className: 'btn btn-outline btn-sm', text: 'System Config', onClick: () => { state.adminTab = 'config'; notify(); } }),
+          el('button', { className: 'btn btn-outline btn-sm', text: 'Sync Monitoring', onClick: () => { state.adminTab = 'sync'; notify(); } }),
+          el('button', { className: 'btn btn-outline btn-sm', text: 'System & Settings', onClick: () => { state.adminTab = 'config'; notify(); } }),
           el('button', { className: 'btn btn-outline btn-sm', text: 'Open User Dashboard', onClick: () => actions.navigate('dashboard') })
         ]),
         el('div', { className: 'banner banner-info mt-2' }, [
@@ -105,13 +109,18 @@ function renderOverview(actions) {
   ]);
 }
 
+const USERS_PAGE_SIZE = 10;
+
 function renderUsersTab() {
   const q = (state.adminUserSearch || '').trim().toLowerCase();
-  const list = (state.adminUsers || []).filter((u) => {
+  const fullList = (state.adminUsers || []).filter((u) => {
     if (!q) return true;
-    return [u.displayName, u.email, u.userId, u.roleNote, u.accountStatus]
+    return [u.displayName, u.email, u.userId, u.roleNote, u.accountStatus, u.platform]
       .some((v) => String(v || '').toLowerCase().includes(q));
   });
+  const totalPages = Math.max(1, Math.ceil(fullList.length / USERS_PAGE_SIZE));
+  const curPage = Math.min(Math.max(0, Number(state.adminUserPage || 0)), totalPages - 1);
+  const list = fullList.slice(curPage * USERS_PAGE_SIZE, (curPage + 1) * USERS_PAGE_SIZE);
 
   const searchIn = el('input', {
     className: 'input',
@@ -121,6 +130,7 @@ function renderUsersTab() {
     value: state.adminUserSearch || '',
     onInput: (e) => {
       state.adminUserSearch = e.target.value;
+      state.adminUserPage = 0;
       notify();
     }
   });
@@ -128,8 +138,8 @@ function renderUsersTab() {
   return el('div', { className: 'card flex-col gap-3' }, [
     el('div', { className: 'flex justify-between items-center wrap gap-2' }, [
       el('div', {}, [
-        el('h2', { className: 'card-title', text: `User Directory (${list.length})` }),
-        el('div', { className: 'text-xs text-muted', text: 'Account metadata only — private financial ledgers are never readable here.' })
+        el('h2', { className: 'card-title', text: `User Directory (${fullList.length})` }),
+        el('div', { className: 'text-xs text-muted', text: 'Account metadata only — private financial ledgers, raw SMS, and OTPs are never readable here.' })
       ]),
       el('div', { style: { minWidth: '240px', maxWidth: '340px', flex: '1' } }, [searchIn])
     ]),
@@ -138,10 +148,10 @@ function renderUsersTab() {
         el('table', { className: 'data-table' }, [
           el('thead', {}, [el('tr', {}, [
             el('th', { text: 'User' }),
-            el('th', { text: 'UID' }),
+            el('th', { text: 'Client / Sync' }),
             el('th', { text: 'Currency' }),
             el('th', { text: 'Status' }),
-            el('th', { text: 'Label' }),
+            el('th', { text: 'Created' }),
             el('th', { text: 'Last Seen' }),
             el('th', { text: 'Actions' })
           ])]),
@@ -151,15 +161,21 @@ function renderUsersTab() {
             return el('tr', {}, [
               el('td', {}, [
                 el('div', { className: 'fw-600', text: u.displayName || 'Unnamed User' }),
-                el('div', { className: 'text-xs text-muted', text: u.email || 'Guest / No email' })
+                el('div', { className: 'text-xs text-muted', text: u.email || 'Guest / No email' }),
+                el('div', { className: 'mono text-xs text-muted', text: (u.id || '').slice(0, 14) + ((u.id || '').length > 14 ? '…' : '') })
               ]),
-              el('td', { className: 'mono text-xs', text: (u.id || '').slice(0, 14) + ((u.id || '').length > 14 ? '…' : '') }),
+              el('td', {}, [
+                el('div', { className: 'text-xs fw-600', text: `${u.platform || 'unknown'} ${u.appVersion || ''}`.trim() }),
+                el('span', { className: `pill ${u.syncHealth === 'degraded' ? 'pill-coral' : 'pill-emerald'}`, text: u.syncHealth || 'healthy' })
+              ]),
               el('td', { className: 'mono text-xs', text: u.baseCurrency || DEFAULT_BASE_CURRENCY }),
               el('td', {}, [
                 el('span', { className: `pill ${suspended ? 'pill-coral' : 'pill-emerald'}`, text: suspended ? 'Suspended' : 'Active' }),
+                u.mustChangePassword ? el('div', { className: 'text-xs mt-1', style: { color: '#D97706' }, text: 'Password reset pending' }) : null,
+                u.roleNote ? el('div', { className: 'text-xs text-muted mt-1', text: u.roleNote }) : null,
                 suspended && u.suspendedReason ? el('div', { className: 'text-xs text-muted mt-1', text: u.suspendedReason }) : null
               ]),
-              el('td', { className: 'text-xs', text: u.roleNote || (isSelf ? 'You (Admin)' : '—') }),
+              el('td', { className: 'text-xs text-muted', text: formatTs(u.createdAt) }),
               el('td', { className: 'text-xs text-muted', text: formatTs(u.lastSeenAt) }),
               el('td', {}, [
                 el('div', { className: 'flex gap-1 wrap' }, [
@@ -175,9 +191,20 @@ function renderUsersTab() {
                       } catch (err) { pushToast(err.message, 'error'); }
                     }
                   }),
+                  u.email ? el('button', {
+                    className: 'btn btn-outline btn-sm',
+                    text: 'Reset Pwd',
+                    onClick: async () => {
+                      if (!window.confirm(`Send password reset instructions to ${u.email}?`)) return;
+                      try {
+                        await sendAdminPasswordReset(u.email);
+                        pushToast(`Reset email sent to ${u.email}`);
+                      } catch (err) { pushToast(err.message, 'error'); }
+                    }
+                  }) : null,
                   !isSelf ? el('button', {
                     className: `btn btn-sm ${suspended ? 'btn-primary' : 'btn-danger'}`,
-                    text: suspended ? 'Reactivate' : 'Suspend',
+                    text: suspended ? 'Restore' : 'Suspend',
                     onClick: async () => {
                       let reason = '';
                       if (!suspended) {
@@ -187,7 +214,7 @@ function renderUsersTab() {
                       }
                       try {
                         await updateDirectoryUserStatus(u, suspended ? 'active' : 'suspended', reason);
-                        pushToast(suspended ? 'Account reactivated' : 'Account suspended');
+                        pushToast(suspended ? 'Account restored' : 'Account suspended');
                       } catch (err) { pushToast(err.message, 'error'); }
                     }
                   }) : null,
@@ -211,7 +238,12 @@ function renderUsersTab() {
       : el('div', { className: 'empty-state' }, [
         el('h3', { text: 'No users found' }),
         el('p', { className: 'text-sm text-muted', text: 'Users appear automatically after signing in with the updated web or Android client.' })
-      ])
+      ]),
+    totalPages > 1 ? el('div', { className: 'flex justify-between items-center mt-2' }, [
+      el('button', { className: 'btn btn-outline btn-sm', disabled: curPage === 0, text: 'Previous', onClick: () => { state.adminUserPage = Math.max(0, curPage - 1); notify(); } }),
+      el('span', { className: 'text-xs text-muted', text: `Page ${curPage + 1} of ${totalPages}` }),
+      el('button', { className: 'btn btn-outline btn-sm', disabled: curPage + 1 >= totalPages, text: 'Next', onClick: () => { state.adminUserPage = Math.min(totalPages - 1, curPage + 1); notify(); } })
+    ]) : null
   ]);
 }
 
@@ -297,8 +329,12 @@ function renderConfigTab() {
     defaultCurrency: DEFAULT_BASE_CURRENCY
   };
 
+  const flags = cfg.featureFlags || {};
   const maintCheck = el('input', { type: 'checkbox', checked: Boolean(cfg.maintenanceMode), style: { width: '20px', height: '20px' } });
   const signupCheck = el('input', { type: 'checkbox', checked: cfg.allowNewSignups !== false, style: { width: '20px', height: '20px' } });
+  const smsFlagCheck = el('input', { type: 'checkbox', checked: flags.smsDetectionEnabled !== false, style: { width: '20px', height: '20px' } });
+  const aiFlagCheck = el('input', { type: 'checkbox', checked: flags.aiAssistantEnabled !== false, style: { width: '20px', height: '20px' } });
+  const fxFlagCheck = el('input', { type: 'checkbox', checked: flags.multiCurrencyEnabled !== false, style: { width: '20px', height: '20px' } });
   const msgIn = el('textarea', { className: 'input', maxlength: '400', rows: '3', value: cfg.maintenanceMessage || '' });
   const verIn = el('input', { className: 'input mono', maxlength: '24', value: cfg.minSupportedVersion || APP_META.version });
   const curSel = el('select', { className: 'select' }, SUPPORTED_CURRENCIES.map((c) =>
@@ -315,14 +351,19 @@ function renderConfigTab() {
           maintenanceMessage: msgIn.value,
           allowNewSignups: signupCheck.checked,
           minSupportedVersion: verIn.value,
-          defaultCurrency: curSel.value
+          defaultCurrency: curSel.value,
+          featureFlags: {
+            smsDetectionEnabled: smsFlagCheck.checked,
+            aiAssistantEnabled: aiFlagCheck.checked,
+            multiCurrencyEnabled: fxFlagCheck.checked
+          }
         });
         pushToast('System configuration saved & audited');
       } catch (err) { pushToast(err.message, 'error'); }
     }
   }, [
-    el('h2', { className: 'card-title', text: 'Platform System Configuration' }),
-    el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: 'Stored at systemConfig/main. Signed-in users can read this notice banner; only verified Super Admin tokens can modify it.' }),
+    el('h2', { className: 'card-title', text: 'Platform System Configuration & Feature Flags' }),
+    el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: 'Stored at systemConfig/main. Signed-in users can read this notice banner; only verified Administrator tokens can modify it.' }),
     el('div', { className: 'list-row' }, [
       el('div', { className: 'grow' }, [
         el('div', { className: 'fw-600 text-sm', text: 'Maintenance Mode Banner' }),
@@ -336,6 +377,18 @@ function renderConfigTab() {
         el('div', { className: 'text-xs text-muted', text: 'Controls guidance state across clients (pair with Firebase Console settings for enforcement).' })
       ]),
       signupCheck
+    ]),
+    el('div', { className: 'list-row' }, [
+      el('div', { className: 'grow' }, [el('div', { className: 'fw-600 text-sm', text: 'SMS Sender Auto-Detection Flag' }), el('div', { className: 'text-xs text-muted', text: 'Enable/disable SMS auto-detection feature rollout.' })]),
+      smsFlagCheck
+    ]),
+    el('div', { className: 'list-row' }, [
+      el('div', { className: 'grow' }, [el('div', { className: 'fw-600 text-sm', text: 'AI Assistant Flag' }), el('div', { className: 'text-xs text-muted', text: 'Enable/disable AI financial insights module.' })]),
+      aiFlagCheck
+    ]),
+    el('div', { className: 'list-row' }, [
+      el('div', { className: 'grow' }, [el('div', { className: 'fw-600 text-sm', text: 'Multi-Currency Flag' }), el('div', { className: 'text-xs text-muted', text: 'Enable/disable multi-currency FX tools.' })]),
+      fxFlagCheck
     ]),
     el('div', { className: 'field' }, [el('label', { text: 'Maintenance Message' }), msgIn]),
     el('div', { className: 'form-grid' }, [
@@ -396,40 +449,114 @@ function renderAuditTab() {
   ]);
 }
 
+function renderSyncTab() {
+  const users = state.adminUsers || [];
+  const healthyCount = users.filter((u) => !u.syncHealth || u.syncHealth === 'healthy').length;
+  const degradedCount = users.length - healthyCount;
+
+  return el('div', { className: 'flex-col gap-4' }, [
+    el('div', { className: 'grid-stats' }, [
+      el('div', { className: 'card stat-card' }, [
+        el('div', { className: 'text-xs text-muted fw-600', text: 'Healthy Clients' }),
+        el('div', { className: 'stat-value mt-1', text: String(healthyCount) }),
+        el('span', { className: 'pill pill-emerald', text: 'Sync normal' })
+      ]),
+      el('div', { className: 'card stat-card' }, [
+        el('div', { className: 'text-xs text-muted fw-600', text: 'Degraded Clients' }),
+        el('div', { className: 'stat-value mt-1', text: String(degradedCount) }),
+        el('span', { className: `pill ${degradedCount > 0 ? 'pill-coral' : 'pill-muted'}`, text: degradedCount > 0 ? 'Needs review' : 'All clear' })
+      ])
+    ]),
+    el('div', { className: 'card flex-col gap-3' }, [
+      el('h2', { className: 'card-title', text: 'Client Sync Heartbeats' }),
+      users.length
+        ? el('div', { className: 'table-wrap' }, [
+          el('table', { className: 'data-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'User' }),
+              el('th', { text: 'Platform' }),
+              el('th', { text: 'Version' }),
+              el('th', { text: 'Sync Health' }),
+              el('th', { text: 'Last Seen' })
+            ])]),
+            el('tbody', {}, users.map((u) => el('tr', {}, [
+              el('td', {}, [
+                el('div', { className: 'fw-600 text-sm', text: u.displayName || 'Unnamed User' }),
+                el('div', { className: 'text-xs text-muted', text: u.email || u.id })
+              ]),
+              el('td', { className: 'text-xs', text: u.platform || 'unknown' }),
+              el('td', { className: 'mono text-xs', text: u.appVersion || '—' }),
+              el('td', {}, [el('span', { className: `pill ${u.syncHealth === 'degraded' ? 'pill-coral' : 'pill-emerald'}`, text: u.syncHealth || 'healthy' })]),
+              el('td', { className: 'text-xs text-muted', text: formatTs(u.lastSeenAt) })
+            ])))
+          ])
+        ])
+        : el('div', { className: 'empty-state' }, [
+          el('h3', { text: 'No sync heartbeats yet' }),
+          el('p', { className: 'text-sm text-muted', text: 'Client sync statuses appear automatically when users sign in on Android or Web.' })
+        ])
+    ])
+  ]);
+}
+
 function renderClaimsTab() {
   const c = state.claims || {};
+  const userDoc = state.adminUserDoc || {};
   const user = state.user;
-  const setupCmd = 'GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccountKey.json node scripts/set-super-admin.mjs punsaraprasanna@gmail.com';
+  const users = state.adminUsers || [];
+  const suspendedCount = users.filter((u) => u.accountStatus === 'suspended').length;
+  const mustChangeCount = users.filter((u) => u.mustChangePassword === true).length;
+  const degradedSyncCount = users.filter((u) => u.syncHealth === 'degraded').length;
+  const setupCmd = 'GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccountKey.json node scripts/set-super-admin.mjs admin@prasatek.lk --bootstrap';
+  const sourceLabel = state.roleSource === 'both'
+    ? 'Custom Claim + Firestore users/{uid}'
+    : state.roleSource === 'firestore_user_doc'
+      ? 'Firestore users/{uid} Doc'
+      : state.roleSource === 'custom_claim'
+        ? 'Firebase Auth Custom Claim'
+        : 'None';
 
   return el('div', { className: 'flex-col gap-4' }, [
     el('div', { className: 'card flex-col gap-2' }, [
       el('div', { className: 'flex justify-between items-center wrap gap-2 mb-2' }, [
-        el('h2', { className: 'card-title', text: 'Live Firebase Auth Custom Claim Check' }),
+        el('h2', { className: 'card-title', text: 'Live Role Authorization Verification' }),
         el('button', {
           className: 'btn btn-primary btn-sm',
-          text: 'Re-verify Claim Token',
+          text: 'Re-verify Authorization',
           onClick: async () => {
             try {
               const info = await refreshAuthClaims();
-              pushToast(`Claim refreshed — role: ${info.isSuperAdmin ? 'SUPER ADMIN' : 'NORMAL USER'}`);
+              pushToast(`Role refreshed — ${info.isSuperAdmin ? `SUPER ADMIN (${info.roleSource})` : 'NORMAL USER'}`);
             } catch (err) { pushToast(err.message, 'error'); }
           }
         })
       ]),
       el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Authenticated UID' }), el('span', { className: 'mono text-xs', text: user?.uid || '—' })]),
       el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Email' }), el('span', { className: 'text-sm', text: user?.email || '—' })]),
-      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Claim: role' }), el('span', { className: 'pill pill-emerald mono', text: c.role || 'user' })]),
-      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Claim: superAdmin' }), el('span', { className: `pill ${c.superAdmin ? 'pill-emerald' : 'pill-muted'} mono`, text: String(Boolean(c.superAdmin)) })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Authorization Source' }), el('span', { className: 'pill pill-emerald', text: sourceLabel })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Effective Role' }), el('span', { className: 'pill pill-emerald mono', text: state.role || 'user' })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'JWT Claim: admin / superAdmin' }), el('span', { className: `pill ${c.admin || c.superAdmin ? 'pill-emerald' : 'pill-muted'} mono`, text: `${Boolean(c.admin)} / ${Boolean(c.superAdmin)}` })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Firestore users/{uid}' }), el('span', { className: `pill ${userDoc.isAdmin ? 'pill-emerald' : 'pill-muted'} mono`, text: userDoc.isAdmin ? `admin=true, role=${userDoc.role}` : userDoc.found ? `role=${userDoc.role || 'none'}` : userDoc.error ? 'error' : 'not found' })]),
       el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Sign-In Provider' }), el('span', { className: 'mono text-xs', text: c.signInProvider || '—' })]),
       el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Token Issued At' }), el('span', { className: 'text-xs text-muted', text: c.issuedAtTime || '—' })]),
       el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Token Expires At' }), el('span', { className: 'text-xs text-muted', text: c.expirationTime || '—' })]),
-      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Last Verified' }), el('span', { className: 'text-xs text-muted', text: state.tokenMeta?.verifiedAt ? formatDate(state.tokenMeta.verifiedAt) : '—' })])
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Last Verified' }), el('span', { className: 'text-xs text-muted', text: state.tokenMeta?.verifiedAt ? formatDate(state.tokenMeta.verifiedAt) : '—' })]),
+      el('div', { className: 'banner banner-info mt-2' }, [
+        el('div', { className: 'text-xs', text: 'Firebase Auth Custom Claims (preferred server-side mechanism) and Firestore users/{uid} fields are separate mechanisms. Both are server-protected so clients can never self-promote.' })
+      ])
+    ]),
+    el('div', { className: 'card flex-col gap-2' }, [
+      el('h2', { className: 'card-title', text: 'Security & Suspicious Activity Indicators' }),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Suspended Accounts' }), el('span', { className: `pill ${suspendedCount > 0 ? 'pill-coral' : 'pill-emerald'}`, text: String(suspendedCount) })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Pending Forced Password Changes' }), el('span', { className: `pill ${mustChangeCount > 0 ? 'pill-amber' : 'pill-emerald'}`, text: String(mustChangeCount) })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Degraded Sync Clients' }), el('span', { className: `pill ${degradedSyncCount > 0 ? 'pill-amber' : 'pill-emerald'}`, text: String(degradedSyncCount) })]),
+      el('div', { className: 'list-row' }, [el('span', { className: 'text-sm fw-600', text: 'Private User Ledger Access' }), el('span', { className: 'pill pill-emerald', text: 'Blocked by Rules' })])
     ]),
     el('div', { className: 'card flex-col gap-2' }, [
       el('h2', { className: 'card-title', text: 'Server-Side Claim Provisioning (Admin SDK Only)' }),
       el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: `Custom claims for project "${FIREBASE_CONFIG.projectId}" (DB: ${FIRESTORE_DATABASE_ID}) can only be assigned from a trusted server using the Firebase Admin SDK — never from browser code.` }),
       el('pre', { className: 'code-block mono', text: setupCmd }),
-      el('div', { className: 'text-xs text-muted', text: 'Pass --revoke to remove Super Admin access. Users receive updated claims after clicking "Re-verify Claim Token" or signing in again.' })
+      el('div', { className: 'text-xs text-muted', text: 'Syncs both custom claims ({ admin: true, role: "superadmin" }) and users/{uid}. Pass --revoke to remove access.' })
     ])
   ]);
 }
@@ -437,8 +564,8 @@ function renderClaimsTab() {
 export function renderAdminPanel(actions) {
   if (!state.isSuperAdmin) {
     return el('div', { className: 'card empty-state' }, [
-      el('h3', { text: 'Super Admin Claim Required' }),
-      el('p', { className: 'text-sm text-muted', text: 'Your Firebase Auth token does not carry the super_admin custom claim.' }),
+      el('h3', { text: 'Access Denied — Administrator Required' }),
+      el('p', { className: 'text-sm text-muted', text: 'Your account does not hold verified superadmin authorization via Firebase Auth custom claims or the protected users/{uid} document.' }),
       el('button', { className: 'btn btn-primary mt-2', text: 'Return to User Dashboard', onClick: () => actions.navigate('dashboard') })
     ]);
   }
@@ -446,6 +573,7 @@ export function renderAdminPanel(actions) {
   let body;
   switch (state.adminTab) {
     case 'users': body = renderUsersTab(); break;
+    case 'sync': body = renderSyncTab(); break;
     case 'announcements': body = renderAnnouncementsTab(); break;
     case 'config': body = renderConfigTab(); break;
     case 'audit': body = renderAuditTab(); break;
@@ -459,7 +587,7 @@ export function renderAdminPanel(actions) {
         el('div', {}, [
           el('div', { className: 'flex items-center gap-2 wrap' }, [
             el('span', { className: 'pill pill-amber', text: 'SUPER ADMIN' }),
-            el('span', { className: 'text-xs', style: { color: '#A7C7BE' }, text: 'Custom Claim Verified' })
+            el('span', { className: 'text-xs', style: { color: '#A7C7BE' }, text: state.roleSource === 'both' ? 'Claim + users/{uid} Verified' : state.roleSource === 'firestore_user_doc' ? 'Protected users/{uid} Verified' : 'Custom Claim Verified' })
           ]),
           el('h2', { style: { margin: '6px 0 2px', fontSize: '1.35rem', fontWeight: '800' }, text: 'PrasaTek SpendFlow Control Center' }),
           el('div', { className: 'text-sm', style: { color: '#A7C7BE' }, text: `${state.user?.email || state.user?.uid} • Private user ledgers stay isolated.` })

@@ -8,6 +8,7 @@ import com.example.data.local.DetectedTransactionEntity
 import com.example.data.local.NotificationFingerprintEntity
 import com.example.data.local.NotificationSettingsEntity
 import com.example.data.local.NotificationSourceConfigEntity
+import com.example.data.local.SmsSenderMappingEntity
 import com.example.data.local.SpendWiseDao
 import com.example.data.model.DEFAULT_ACCOUNT_ID
 import com.example.data.model.DEFAULT_BASE_CURRENCY
@@ -81,6 +82,40 @@ class DetectedTransactionRepository(
 
     suspend fun deleteNotificationSource(sourceId: String) = withContext(Dispatchers.IO) {
         dao.deleteNotificationSourceById(sourceId)
+    }
+
+    fun observeSmsSenderMappings(userId: String): Flow<List<SmsSenderMappingEntity>> =
+        dao.observeSmsSenderMappings(userId)
+
+    suspend fun saveSmsSenderMapping(mapping: SmsSenderMappingEntity) = withContext(Dispatchers.IO) {
+        val normSender = SmsSenderMatcher.normalizeSenderName(mapping.senderName)
+        val existingByName = dao.getSmsSenderMappingByName(mapping.userId, normSender)
+        val now = System.currentTimeMillis()
+        val effectiveId = when {
+            existingByName != null && existingByName.id != mapping.id -> existingByName.id
+            mapping.id.isNotBlank() -> mapping.id
+            else -> "sms_${UUID.randomUUID()}"
+        }
+        dao.upsertSmsSenderMapping(
+            mapping.copy(
+                id = effectiveId,
+                senderName = normSender,
+                createdAtMillis = when {
+                    mapping.createdAtMillis > 0L -> mapping.createdAtMillis
+                    existingByName != null && existingByName.createdAtMillis > 0L -> existingByName.createdAtMillis
+                    else -> now
+                },
+                updatedAtMillis = now
+            )
+        )
+    }
+
+    suspend fun toggleSmsSenderMapping(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.setSmsSenderMappingEnabled(id, enabled, System.currentTimeMillis())
+    }
+
+    suspend fun deleteSmsSenderMapping(id: String) = withContext(Dispatchers.IO) {
+        dao.deleteSmsSenderMappingById(id)
     }
 
     suspend fun exportReviewHistoryCsv(userId: String): String = withContext(Dispatchers.IO) {
@@ -281,7 +316,9 @@ class DetectedTransactionRepository(
         parsed: ParsedNotificationResult,
         respectSettingsGate: Boolean = true,
         forcePendingReview: Boolean = false,
-        notificationKey: String? = null
+        notificationKey: String? = null,
+        explicitAccountId: String? = null,
+        sourceConfigIdOverride: String? = null
     ): DetectionProcessResult = withContext(Dispatchers.IO) {
         if (!parsed.isTransaction || parsed.amount <= 0.0) {
             return@withContext DetectionProcessResult(DetectionOutcome.IGNORED)
@@ -373,11 +410,13 @@ class DetectedTransactionRepository(
                 abs(tx.transactionDateMillis - parsed.timestampMillis) <= 3L * 60_000L
         }
 
-        val resolvedAccountId = resolveTargetAccountId(
-            userId = userId,
-            sourceConfig = sourceConfig,
-            parsed = parsed
-        )
+        val resolvedAccountId = explicitAccountId
+            ?.takeIf { it.isNotBlank() && dao.getAccountById(it)?.deleted == false }
+            ?: resolveTargetAccountId(
+                userId = userId,
+                sourceConfig = sourceConfig,
+                parsed = parsed
+            )
         val detectedId = "det_${UUID.randomUUID()}"
         val now = System.currentTimeMillis()
 
@@ -421,7 +460,7 @@ class DetectedTransactionRepository(
                     notificationTimestampMillis = parsed.timestampMillis,
                     sanitizedSummary = "${parsed.sanitizedSummary} • Matched existing entry",
                     notificationKey = cleanKey,
-                    sourceConfigId = sourceConfig?.id,
+                    sourceConfigId = sourceConfigIdOverride ?: sourceConfig?.id,
                     referenceId = cleanRef
                 )
             )

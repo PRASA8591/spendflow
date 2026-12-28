@@ -12,8 +12,10 @@ export const state = {
   claimVerifying: false,
   claimVerified: false,
   user: null,
-  role: 'user', // 'super_admin' | 'user'
+  role: 'user', // 'superadmin' | 'super_admin' | 'user'
   isSuperAdmin: false,
+  roleSource: 'none', // 'both' | 'custom_claim' | 'firestore_user_doc' | 'none'
+  adminUserDoc: null,
   claims: {},
   tokenMeta: null,
   directoryEntry: null,
@@ -28,6 +30,7 @@ export const state = {
   // Admin UI state
   adminTab: 'overview',
   adminUserSearch: '',
+  adminUserPage: 0,
   // Filters
   txSearch: '',
   txTypeFilter: 'all',
@@ -105,6 +108,8 @@ export function resetUserData() {
   state.claimVerified = false;
   state.role = 'user';
   state.isSuperAdmin = false;
+  state.roleSource = 'none';
+  state.adminUserDoc = null;
   state.claims = {};
   state.tokenMeta = null;
   state.directoryEntry = null;
@@ -130,6 +135,7 @@ export function resetUserData() {
   state.auditLogs = [];
   state.adminTab = 'overview';
   state.adminUserSearch = '';
+  state.adminUserPage = 0;
   state.txPage = 1;
   state.syncStatus = 'connecting';
   state.syncError = null;

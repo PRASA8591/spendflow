@@ -181,10 +181,17 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
 
                 val sourceConfig = dao.getNotificationSourceById("$activeUid|$sourcePkg")
                     ?: dao.getNotificationSourceByPackage(activeUid, sourcePkg)
-                val resolvedSourceName = sourceConfig?.displayName?.ifBlank { appLabel } ?: appLabel
-                val sourceMatched = sourceConfig != null && sourceConfig.enabled
+                val enabledSmsMappings = dao.getEnabledSmsSenderMappingsSync(activeUid)
+                val smsSenderMatch = SmsSenderMatcher.findMatchingMapping(title, enabledSmsMappings)
 
-                if (sourceConfig != null && !sourceConfig.enabled) {
+                val resolvedSourceName = when {
+                    smsSenderMatch != null -> "SMS: ${SmsSenderMatcher.normalizeSenderName(smsSenderMatch.senderName)}"
+                    sourceConfig?.displayName?.isNotBlank() == true -> sourceConfig.displayName
+                    else -> appLabel
+                }
+                val sourceMatched = smsSenderMatch != null || (sourceConfig != null && sourceConfig.enabled)
+
+                if (smsSenderMatch == null && sourceConfig != null && !sourceConfig.enabled) {
                     prefs.saveSanitizedDiagnostics(
                         SanitizedReaderDiagnostics(
                             listenerConnected = true,
@@ -206,16 +213,26 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
                 val fallbackCurrency = SupportedCurrency.fromCode(profile?.baseCurrency).code
                 val templates = dao.getEnabledBankParserTemplatesSync(activeUid)
 
-                val parsed = TransactionNotificationParser.parseWithSourceConfig(
-                    packageName = sourcePkg,
-                    sourceConfig = sourceConfig,
-                    appDisplayName = resolvedSourceName,
-                    title = title,
-                    body = body,
-                    templates = templates,
-                    timestampMillis = postedAtMillis,
-                    fallbackCurrency = fallbackCurrency
-                )
+                val parsed = if (smsSenderMatch != null) {
+                    SmsSenderMatcher.parseConfiguredSms(
+                        mapping = smsSenderMatch,
+                        body = body,
+                        templates = templates,
+                        timestampMillis = postedAtMillis,
+                        fallbackCurrency = fallbackCurrency
+                    )
+                } else {
+                    TransactionNotificationParser.parseWithSourceConfig(
+                        packageName = sourcePkg,
+                        sourceConfig = sourceConfig,
+                        appDisplayName = resolvedSourceName,
+                        title = title,
+                        body = body,
+                        templates = templates,
+                        timestampMillis = postedAtMillis,
+                        fallbackCurrency = fallbackCurrency
+                    )
+                }
 
                 if (!parsed.isTransaction) {
                     val failStatus = parsed.failureStatus
@@ -233,7 +250,7 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
                                 lastAppPackage = sourcePkg,
                                 lastSourceName = resolvedSourceName,
                                 sourceMatched = sourceMatched,
-                                accountMatched = false,
+                                accountMatched = smsSenderMatch != null,
                                 transactionDetected = false,
                                 amountExtracted = if (parsed.amount > 0.0) parsed.amount.toString() else "",
                                 currency = parsed.currency,
@@ -265,17 +282,33 @@ class SpendFlowNotificationListenerService : NotificationListenerService() {
                     appContext = appCtx
                 )
                 try {
+                    val effectivePkg = smsSenderMatch?.let {
+                        SmsSenderMatcher.buildSmsSourcePackage(it.senderName)
+                    } ?: sourcePkg
+                    val effectiveKey = smsSenderMatch?.let {
+                        SmsSenderMatcher.buildSmsDedupKey(it.senderName, body, postedAtMillis)
+                    } ?: notifKey
+
                     // Always route real notifications to Review so users verify account, amount, currency & date
                     val result = detectedRepo.processParsedNotification(
                         userId = activeUid,
-                        sourcePackage = sourcePkg,
+                        sourcePackage = effectivePkg,
                         sourceAppName = resolvedSourceName,
                         parsed = parsed,
                         respectSettingsGate = true,
                         forcePendingReview = true,
-                        notificationKey = notifKey
+                        notificationKey = effectiveKey,
+                        explicitAccountId = smsSenderMatch?.linkedAccountId,
+                        sourceConfigIdOverride = smsSenderMatch?.id
                     )
-                    val linkedAccId = result.detectedId?.let { dao.getDetectedTransactionById(it)?.suggestedAccountId }
+                    if (smsSenderMatch != null &&
+                        result.outcome != DetectionOutcome.DUPLICATE_SKIPPED &&
+                        result.outcome != DetectionOutcome.IGNORED
+                    ) {
+                        dao.recordSmsSenderDetection(smsSenderMatch.id, postedAtMillis)
+                    }
+                    val linkedAccId = smsSenderMatch?.linkedAccountId
+                        ?: result.detectedId?.let { dao.getDetectedTransactionById(it)?.suggestedAccountId }
                         ?: sourceConfig?.defaultAccountId
                     val linkedAccName = linkedAccId?.let { dao.getAccountById(it)?.name }.orEmpty()
 

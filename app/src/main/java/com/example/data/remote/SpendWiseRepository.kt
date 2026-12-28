@@ -2315,6 +2315,7 @@ class SpendWiseRepository(
         dao.deleteNotificationFingerprintsForUser(userId)
         dao.deleteNotificationSourcesForUser(userId)
         dao.deleteBankParserTemplatesForUser(userId)
+        dao.deleteSmsSenderMappingsForUser(userId)
     }
 
     private fun refreshWidgetsSafe() {

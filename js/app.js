@@ -5,6 +5,7 @@
 
 import { ACCOUNT_TYPES, APP_META, DEFAULT_ACCOUNT_ID, FREQUENCIES, NET_WORTH_CATEGORIES, PAYMENT_METHODS, PROFILE_TYPES, SUPPORTED_CURRENCIES } from './config.js';
 import {
+  completeFirstLoginPasswordChange,
   createTransfer,
   loginAsGuest,
   loginWithEmail,
@@ -117,7 +118,12 @@ function getVisibleNavGroups() {
 
 function navigate(routeId) {
   if (routeId === 'admin' && !state.isSuperAdmin) {
-    pushToast('Super Admin custom claim required to access Admin Panel.', 'warn');
+    if (state.user && (state.claimVerifying || !state.claimVerified)) {
+      state.route = 'admin';
+      notify();
+      return;
+    }
+    pushToast('Administrator authorization required to access Admin Panel.', 'warn');
     routeId = 'dashboard';
   }
   state.route = ROUTE_TITLES[routeId] ? routeId : 'dashboard';
@@ -135,7 +141,7 @@ function readRouteFromHash() {
   if (clean === 'admin' && state.claimVerified && !state.isSuperAdmin) {
     state.route = 'dashboard';
     window.history.replaceState(null, '', '#/dashboard');
-    pushToast('Super Admin custom claim required to access Admin Panel.', 'warn');
+    pushToast('Administrator authorization required to access Admin Panel.', 'warn');
     return;
   }
   if (ROUTE_TITLES[clean]) state.route = clean;
@@ -728,7 +734,7 @@ function mapAuthError(err) {
 function renderCurrentPage() {
   switch (state.route) {
     case 'admin':
-      if (!state.isSuperAdmin) return renderDashboard(actions);
+      if (!state.isSuperAdmin) return renderAdminPanel(actions);
       return renderAdminPanel(actions);
     case 'accounts': return renderAccounts(actions);
     case 'transactions': return renderTransactions(actions);
@@ -858,11 +864,11 @@ function render() {
   const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
   const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
 
-  if (!state.authReady || (state.user && state.claimVerifying)) {
+  if (!state.authReady || (state.user && (state.claimVerifying || !state.claimVerified))) {
     clearAndAppend(root, el('div', { className: 'loading-screen' }, [
       el('img', { className: 'brand-logo brand-logo-lg', src: 'assets/logo.jpg', alt: APP_META.name }),
       el('div', { className: 'spinner' }),
-      el('div', { className: 'text-sm text-muted', text: state.claimVerifying ? 'Verifying Firebase Auth custom claim…' : `Loading ${APP_META.name}…` })
+      el('div', { className: 'text-sm text-muted', text: state.user ? 'Verifying administrator authorization…' : `Loading ${APP_META.name}…` })
     ]));
     return;
   }
@@ -876,6 +882,46 @@ function render() {
         el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: state.directoryEntry.suspendedReason || 'Your account has been suspended by a Super Admin. Contact support for assistance.' }),
         el('div', { className: 'text-xs text-muted mono', text: `Support: ${APP_META.email}` }),
         el('button', { className: 'btn btn-danger', text: 'Sign Out', onClick: () => logoutUser() })
+      ])
+    ]), renderToasts());
+    return;
+  }
+
+  // Forced first-login password change gate (e.g. initial admin temporary password)
+  const mustChangePwd = Boolean(state.claims?.mustChangePassword || state.directoryEntry?.mustChangePassword);
+  if (state.user && mustChangePwd && state.directoryEntry?.accountStatus !== 'suspended') {
+    const newPwdIn = el('input', { className: 'input', type: 'password', placeholder: 'New strong password (10+ chars)', required: true, autocomplete: 'new-password' });
+    const confirmPwdIn = el('input', { className: 'input', type: 'password', placeholder: 'Confirm new password', required: true, autocomplete: 'new-password' });
+    const errEl = el('div', { className: 'form-error hidden' });
+    clearAndAppend(root, el('div', { className: 'loading-screen', style: { padding: '24px' } }, [
+      el('form', {
+        className: 'card flex-col gap-3',
+        style: { maxWidth: '460px', width: '100%' },
+        onSubmit: async (e) => {
+          e.preventDefault();
+          errEl.classList.add('hidden');
+          if (newPwdIn.value !== confirmPwdIn.value) {
+            errEl.textContent = 'Passwords do not match.';
+            errEl.classList.remove('hidden');
+            return;
+          }
+          try {
+            await completeFirstLoginPasswordChange(newPwdIn.value);
+            pushToast('Password updated successfully');
+          } catch (err) {
+            errEl.textContent = err?.message || 'Could not update password. Sign in again and retry.';
+            errEl.classList.remove('hidden');
+          }
+        }
+      }, [
+        el('img', { className: 'brand-logo brand-logo-lg', src: 'assets/logo.jpg', alt: APP_META.name, style: { margin: '0 auto' } }),
+        el('h2', { style: { margin: 0, textAlign: 'center' }, text: 'Password Change Required' }),
+        el('p', { className: 'text-sm text-muted', style: { margin: 0, textAlign: 'center' }, text: 'For security, replace your temporary password with a new strong password (10+ characters with letters and numbers).' }),
+        errEl,
+        el('div', { className: 'field' }, [el('label', { text: 'New Password' }), newPwdIn]),
+        el('div', { className: 'field' }, [el('label', { text: 'Confirm New Password' }), confirmPwdIn]),
+        el('button', { type: 'submit', className: 'btn btn-primary w-full', text: 'Update Password' }),
+        el('button', { type: 'button', className: 'btn btn-outline w-full', text: 'Sign Out', onClick: () => logoutUser() })
       ])
     ]), renderToasts());
     return;
@@ -916,7 +962,7 @@ startAuthListener((authInfo) => {
   } else {
     // Normal User always routes to User Dashboard if requesting Admin Panel
     if (hashRoute === 'admin') {
-      pushToast('Super Admin custom claim required to access Admin Panel.', 'warn');
+      pushToast('Administrator authorization required to access Admin Panel.', 'warn');
       navigate('dashboard');
     } else if (!hashRoute || !ROUTE_TITLES[hashRoute]) {
       navigate('dashboard');

@@ -357,3 +357,29 @@ data class BankParserTemplateEntity(
     val enabled: Boolean = true,
     val updatedAtMillis: Long = 0L
 )
+
+/**
+ * Local-only mapping of an SMS sender ID (e.g. COMBANK, BOC, HNB) to a linked financial account.
+ * Intentionally stores only the sender name, account link, enable toggle, and basic counters —
+ * never raw SMS text or OTP content.
+ */
+@Immutable
+@Entity(
+    tableName = "sms_sender_mappings",
+    indices = [
+        Index(name = "idx_sms_sender_user_enabled", value = ["userId", "enabled"]),
+        Index(name = "idx_sms_sender_user_name", value = ["userId", "senderName"], unique = true)
+    ]
+)
+data class SmsSenderMappingEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val senderName: String, // normalized uppercase (e.g., "COMBANK", "BOC", "HNB")
+    val linkedAccountId: String,
+    val enabled: Boolean = true,
+    val detectedCount: Int = 0,
+    val lastDetectedAtMillis: Long = 0L,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
+)
+

@@ -240,7 +240,8 @@ class SpendWiseUpgradeTest {
                         SpendWiseDatabase.MIGRATION_2_3,
                         SpendWiseDatabase.MIGRATION_3_4,
                         SpendWiseDatabase.MIGRATION_4_5,
-                SpendWiseDatabase.MIGRATION_5_6
+                        SpendWiseDatabase.MIGRATION_5_6,
+                        SpendWiseDatabase.MIGRATION_6_7
                     )
                     .allowMainThreadQueries()
                     .build()
@@ -572,7 +573,17 @@ class SpendWiseUpgradeTest {
             assertFalse(Manifest.permission.READ_EXTERNAL_STORAGE in perms)
             assertFalse("android.permission.READ_MEDIA_IMAGES" in perms)
             assertFalse(Manifest.permission.READ_SMS in perms)
-            assertFalse(Manifest.permission.RECEIVE_SMS in perms)
+            assertTrue(
+                "Opt-in RECEIVE_SMS permission must be declared for configured SMS sender auto-detection",
+                Manifest.permission.RECEIVE_SMS in perms
+            )
+            assertTrue(
+                "SmsTransactionReceiver must be protected by BROADCAST_SMS permission",
+                pkgInfo.receivers.orEmpty().any {
+                    it.name.endsWith("SmsTransactionReceiver") &&
+                        it.permission == Manifest.permission.BROADCAST_SMS
+                }
+            )
             val services = pkgInfo.services.orEmpty()
             assertTrue(
                 "Opt-in SpendFlowNotificationListenerService must declare BIND_NOTIFICATION_LISTENER_SERVICE",

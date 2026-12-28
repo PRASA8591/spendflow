@@ -15,12 +15,32 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Verified exclusively from Firebase Auth signed JWT custom claims (minted server-side via Admin SDK)
-    function isSuperAdmin() {
+    // Verified from Firebase Auth signed JWT custom claims (preferred, minted via Admin SDK)
+    // OR strictly server-managed /users/{uid} role doc (owner read-only, zero client writes allowed).
+    function hasAdminCustomClaim() {
       return isSignedIn() && (
+        request.auth.token.get('admin', false) == true ||
         request.auth.token.get('superAdmin', false) == true ||
-        request.auth.token.get('role', '') == 'super_admin'
+        request.auth.token.get('role', '') in ['super_admin', 'superadmin']
       );
+    }
+
+    function hasProtectedAdminUserDoc() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('admin', false) == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['super_admin', 'superadmin'];
+    }
+
+    function isSuperAdmin() {
+      return hasAdminCustomClaim() || hasProtectedAdminUserDoc();
+    }
+
+    // Blocks suspended accounts from mutating protected data while allowing accounts without a directory entry yet
+    function isNotSuspended(userId) {
+      return isSuperAdmin() ||
+        !exists(/databases/$(database)/documents/userDirectory/$(userId)) ||
+        get(/databases/$(database)/documents/userDirectory/$(userId)).data.get('accountStatus', 'active') != 'suspended';
     }
 
     function incoming() {
@@ -349,9 +369,21 @@ service cloud.firestore {
              data.accountStatus is string && data.accountStatus in ['active', 'suspended'] &&
              (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 240)) &&
              (!('roleNote' in data) || (data.roleNote is string && data.roleNote.size() <= 60)) &&
+             (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+             (!('platform' in data) || (data.platform is string && data.platform.size() <= 20)) &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 24)) &&
+             (!('syncHealth' in data) || (data.syncHealth is string && data.syncHealth.size() <= 40)) &&
              isValidTimestamp(data.lastSeenAt) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFeatureFlags(flags) {
+      return flags is map &&
+             flags.keys().hasOnly(['smsDetectionEnabled', 'aiAssistantEnabled', 'multiCurrencyEnabled']) &&
+             (!('smsDetectionEnabled' in flags) || flags.smsDetectionEnabled is bool) &&
+             (!('aiAssistantEnabled' in flags) || flags.aiAssistantEnabled is bool) &&
+             (!('multiCurrencyEnabled' in flags) || flags.multiCurrencyEnabled is bool);
     }
 
     function isValidSystemConfig(data) {
@@ -360,6 +392,7 @@ service cloud.firestore {
              data.allowNewSignups is bool &&
              data.minSupportedVersion is string && data.minSupportedVersion.size() >= 1 && data.minSupportedVersion.size() <= 24 &&
              isValidCurrency(data.defaultCurrency) &&
+             (!('featureFlags' in data) || isValidFeatureFlags(data.featureFlags)) &&
              data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
              isValidTimestamp(data.updatedAt);
     }
@@ -392,7 +425,7 @@ service cloud.firestore {
       allow create: if isOwner(targetUserId) &&
                        isValidId(targetUserId) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'baseCurrency', 'accountStatus', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'baseCurrency', 'accountStatus', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'baseCurrency', 'accountStatus', 'platform', 'appVersion', 'syncHealth', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
                        incoming().accountStatus == 'active' &&
                        isValidUserDirectoryEntry(incoming(), targetUserId);
       allow update: if isValidId(targetUserId) &&
@@ -402,9 +435,10 @@ service cloud.firestore {
                        (
                          (isOwner(targetUserId) &&
                           incoming().accountStatus == existing().accountStatus &&
-                          hasValidUpdateDiff(['displayName', 'email', 'baseCurrency', 'lastSeenAt', 'updatedAt'])) ||
+                          (!('mustChangePassword' in incoming()) || incoming().mustChangePassword == false || incoming().mustChangePassword == existing().get('mustChangePassword', false)) &&
+                          hasValidUpdateDiff(['displayName', 'email', 'baseCurrency', 'platform', 'appVersion', 'syncHealth', 'mustChangePassword', 'lastSeenAt', 'updatedAt'])) ||
                          (isSuperAdmin() &&
-                          hasValidUpdateDiff(['accountStatus', 'suspendedReason', 'roleNote', 'updatedAt']))
+                          hasValidUpdateDiff(['accountStatus', 'suspendedReason', 'roleNote', 'mustChangePassword', 'updatedAt']))
                        );
       allow delete: if isSuperAdmin() && isValidId(targetUserId);
     }
@@ -416,12 +450,12 @@ service cloud.firestore {
       allow create: if isSuperAdmin() &&
                        configId == 'main' &&
                        incoming().keys().hasAll(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'updatedByUid', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'updatedByUid', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'featureFlags', 'updatedByUid', 'updatedAt']) &&
                        isValidSystemConfig(incoming());
       allow update: if isSuperAdmin() &&
                        configId == 'main' &&
                        isValidSystemConfig(incoming()) &&
-                       hasValidUpdateDiff(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'updatedByUid', 'updatedAt']);
+                       hasValidUpdateDiff(['maintenanceMode', 'maintenanceMessage', 'allowNewSignups', 'minSupportedVersion', 'defaultCurrency', 'featureFlags', 'updatedByUid', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -456,6 +490,13 @@ service cloud.firestore {
 
     // --- USER-SCOPED COLLECTIONS ---
     match /users/{userId} {
+      // Root user authorization document (e.g., { admin: true, role: "superadmin" }).
+      // Strictly readable ONLY by the matching UID; ALL client creates, updates, and deletes are denied
+      // so ordinary users can NEVER promote themselves or modify role/admin fields.
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create, update, delete: if false;
+
       // Profile subcollection (main document)
       match /profile/{profileId} {
         allow list: if isOwner(userId);
@@ -497,17 +538,19 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow get: if isOwner(userId) && isValidId(accountId);
         allow create: if isOwner(userId) &&
+                         isNotSuspended(userId) &&
                          isValidId(accountId) &&
                          incoming().keys().hasAll(['userId', 'name', 'type', 'initialBalance', 'currency', 'iconKey', 'colorHex', 'archived', 'deleted', 'clientUpdatedAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'profileId', 'name', 'type', 'initialBalance', 'currency', 'iconKey', 'colorHex', 'institutionName', 'description', 'lowBalanceThreshold', 'archived', 'deleted', 'clientUpdatedAtMillis', 'createdAt', 'updatedAt']) &&
                          isValidFinancialAccount(incoming(), userId);
         allow update: if isOwner(userId) &&
+                         isNotSuspended(userId) &&
                          isValidId(accountId) &&
                          isValidFinancialAccount(incoming(), userId) &&
                          isImmutableOwnerOnUpdate(userId) &&
                          isImmutableCreatedAtOnUpdate() &&
                          hasValidUpdateDiff(['profileId', 'name', 'type', 'initialBalance', 'currency', 'iconKey', 'colorHex', 'institutionName', 'description', 'lowBalanceThreshold', 'archived', 'deleted', 'clientUpdatedAtMillis', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(accountId);
+        allow delete: if isOwner(userId) && isNotSuspended(userId) && isValidId(accountId);
       }
 
       // Transactions subcollection (backward compatible with v1/v2 docs)
@@ -515,17 +558,19 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow get: if isOwner(userId) && isValidId(transactionId);
         allow create: if isOwner(userId) &&
+                         isNotSuspended(userId) &&
                          isValidId(transactionId) &&
                          incoming().keys().hasAll(['userId', 'type', 'amount', 'currency', 'categoryId', 'categoryName', 'paymentMethod', 'transactionDateMillis', 'deleted', 'clientUpdatedAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'profileId', 'type', 'amount', 'currency', 'accountId', 'exchangeRate', 'convertedAmount', 'baseCurrency', 'exchangeRateTimestampMillis', 'transferId', 'categoryId', 'categoryName', 'note', 'paymentMethod', 'receiptUri', 'transactionDateMillis', 'recurringId', 'deleted', 'clientUpdatedAtMillis', 'createdAt', 'updatedAt']) &&
                          isValidTransaction(incoming(), userId);
         allow update: if isOwner(userId) &&
+                         isNotSuspended(userId) &&
                          isValidId(transactionId) &&
                          isValidTransaction(incoming(), userId) &&
                          isImmutableOwnerOnUpdate(userId) &&
                          isImmutableCreatedAtOnUpdate() &&
                          hasValidUpdateDiff(['profileId', 'type', 'amount', 'currency', 'accountId', 'exchangeRate', 'convertedAmount', 'baseCurrency', 'exchangeRateTimestampMillis', 'transferId', 'categoryId', 'categoryName', 'note', 'paymentMethod', 'receiptUri', 'transactionDateMillis', 'recurringId', 'deleted', 'clientUpdatedAtMillis', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(transactionId);
+        allow delete: if isOwner(userId) && isNotSuspended(userId) && isValidId(transactionId);
       }
 
       // Account-to-account Transfers subcollection

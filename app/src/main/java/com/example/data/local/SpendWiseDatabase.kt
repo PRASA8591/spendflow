@@ -29,9 +29,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DetectedTransactionEntity::class,
         NotificationFingerprintEntity::class,
         NotificationSourceConfigEntity::class,
-        BankParserTemplateEntity::class
+        BankParserTemplateEntity::class,
+        SmsSenderMappingEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SpendWiseDatabase : RoomDatabase() {
@@ -545,6 +546,32 @@ abstract class SpendWiseDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sms_sender_mappings (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        userId TEXT NOT NULL,
+                        senderName TEXT NOT NULL,
+                        linkedAccountId TEXT NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        detectedCount INTEGER NOT NULL,
+                        lastDetectedAtMillis INTEGER NOT NULL,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_sms_sender_user_enabled ON sms_sender_mappings(userId, enabled)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sms_sender_user_name ON sms_sender_mappings(userId, senderName)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SpendWiseDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -552,7 +579,14 @@ abstract class SpendWiseDatabase : RoomDatabase() {
                     SpendWiseDatabase::class.java,
                     "spendwise_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

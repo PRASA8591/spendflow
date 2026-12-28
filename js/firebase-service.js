@@ -16,6 +16,7 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
+  updatePassword,
   sendPasswordResetEmail,
   signOut,
   GoogleAuthProvider,
@@ -44,6 +45,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
 
 import {
+  APP_META,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_BASE_CURRENCY,
   DEFAULT_PROFILE_ID,
@@ -104,37 +106,118 @@ function safeId(id) {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(String(id || ''));
 }
 
-// ---------- Custom Claim Verification ----------
+// ---------- Role & Custom Claim Verification ----------
+
+const ACCEPTED_SUPER_ADMIN_ROLES = new Set(['super_admin', 'superadmin']);
 
 export function isSuperAdminClaims(claims) {
   if (!claims || typeof claims !== 'object') return false;
-  return claims.superAdmin === true || claims.role === 'super_admin';
+  const role = typeof claims.role === 'string' ? claims.role.trim().toLowerCase() : '';
+  return claims.admin === true || claims.superAdmin === true || ACCEPTED_SUPER_ADMIN_ROLES.has(role);
+}
+
+export function isAdminUserDoc(data) {
+  if (!data || typeof data !== 'object') return false;
+  const role = typeof data.role === 'string' ? data.role.trim().toLowerCase() : '';
+  return data.admin === true && ACCEPTED_SUPER_ADMIN_ROLES.has(role);
+}
+
+function resolveRoleSource(claimAdmin, docAdmin) {
+  if (claimAdmin && docAdmin) return 'both';
+  if (claimAdmin) return 'custom_claim';
+  if (docAdmin) return 'firestore_user_doc';
+  return 'none';
 }
 
 export async function verifyUserRoleClaim(user, forceRefresh = true) {
-  const result = await user.getIdTokenResult(forceRefresh);
-  const rawClaims = result?.claims || {};
-  const isAdmin = isSuperAdminClaims(rawClaims);
-  const role = isAdmin ? 'super_admin' : 'user';
+  let rawClaims = {};
+  let signInProvider = 'unknown';
+  let authTime = '';
+  let issuedAtTime = '';
+  let expirationTime = '';
+
+  try {
+    const result = await user.getIdTokenResult(forceRefresh);
+    rawClaims = result?.claims || {};
+    signInProvider = result?.signInProvider || 'unknown';
+    authTime = result?.authTime || '';
+    issuedAtTime = result?.issuedAtTime || '';
+    expirationTime = result?.expirationTime || '';
+  } catch {
+    if (forceRefresh) {
+      try {
+        const cached = await user.getIdTokenResult(false);
+        rawClaims = cached?.claims || {};
+        signInProvider = cached?.signInProvider || 'unknown';
+        authTime = cached?.authTime || '';
+        issuedAtTime = cached?.issuedAtTime || '';
+        expirationTime = cached?.expirationTime || '';
+      } catch {
+        rawClaims = {};
+      }
+    }
+  }
+
+  // Also check server-protected root users/{uid} Firestore document for exact authenticated UID
+  let userDocMeta = { found: false, isAdmin: false, admin: false, role: '', error: null };
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid));
+    if (snap.exists() && snap.id === user.uid) {
+      const data = snap.data() || {};
+      userDocMeta = {
+        found: true,
+        isAdmin: isAdminUserDoc(data),
+        admin: data.admin === true,
+        role: typeof data.role === 'string' ? data.role.trim() : '',
+        error: null
+      };
+    }
+  } catch (err) {
+    userDocMeta = {
+      found: false,
+      isAdmin: false,
+      admin: false,
+      role: '',
+      error: cleanStr(err?.message || 'Unable to read users/{uid}', 120)
+    };
+  }
+
+  const claimAdmin = isSuperAdminClaims(rawClaims);
+  const docAdmin = userDocMeta.isAdmin;
+  const isAdmin = claimAdmin || docAdmin;
+  const roleSource = resolveRoleSource(claimAdmin, docAdmin);
+  const effectiveRole =
+    (claimAdmin && typeof rawClaims.role === 'string' && rawClaims.role.trim()) ||
+    (docAdmin && userDocMeta.role) ||
+    (typeof rawClaims.role === 'string' && rawClaims.role.trim()) ||
+    userDocMeta.role ||
+    (isAdmin ? 'superadmin' : 'user');
+
   // Expose only safe non-sensitive claim metadata for diagnostics UI
   const safeClaims = {
-    role: typeof rawClaims.role === 'string' ? rawClaims.role : (isAdmin ? 'super_admin' : 'user'),
+    role: effectiveRole,
+    admin: rawClaims.admin === true,
     superAdmin: rawClaims.superAdmin === true,
+    mustChangePassword: rawClaims.mustChangePassword === true,
     emailVerified: Boolean(rawClaims.email_verified),
-    signInProvider: result?.signInProvider || 'unknown',
-    authTime: result?.authTime || '',
-    issuedAtTime: result?.issuedAtTime || '',
-    expirationTime: result?.expirationTime || ''
+    signInProvider,
+    authTime,
+    issuedAtTime,
+    expirationTime
   };
   return {
     isSuperAdmin: isAdmin,
-    role,
+    claimAdmin,
+    userDocAdmin: docAdmin,
+    roleSource,
+    adminUserDoc: userDocMeta,
+    role: effectiveRole,
     claims: safeClaims,
     tokenMeta: {
       verifiedAt: Date.now(),
-      signInProvider: safeClaims.signInProvider,
-      issuedAtTime: safeClaims.issuedAtTime,
-      expirationTime: safeClaims.expirationTime
+      signInProvider,
+      issuedAtTime,
+      expirationTime
     }
   };
 }
@@ -143,22 +226,30 @@ export async function refreshAuthClaims() {
   const user = auth.currentUser;
   if (!user) throw new Error('Not signed in.');
   const prevAdmin = state.isSuperAdmin;
-  const info = await verifyUserRoleClaim(user, true);
-  state.isSuperAdmin = info.isSuperAdmin;
-  state.role = info.role;
-  state.claims = info.claims;
-  state.tokenMeta = info.tokenMeta;
-  state.claimVerified = true;
-
-  if (info.isSuperAdmin && !prevAdmin) {
-    attachAdminListeners();
-  } else if (!info.isSuperAdmin && prevAdmin) {
-    detachAdminListeners();
-    state.adminUsers = [];
-    state.auditLogs = [];
-  }
+  state.claimVerifying = true;
   notify();
-  return info;
+  try {
+    const info = await verifyUserRoleClaim(user, true);
+    state.isSuperAdmin = info.isSuperAdmin;
+    state.role = info.role;
+    state.roleSource = info.roleSource;
+    state.adminUserDoc = info.adminUserDoc;
+    state.claims = info.claims;
+    state.tokenMeta = info.tokenMeta;
+    state.claimVerified = true;
+
+    if (info.isSuperAdmin && !prevAdmin) {
+      attachAdminListeners();
+    } else if (!info.isSuperAdmin && prevAdmin) {
+      detachAdminListeners();
+      state.adminUsers = [];
+      state.auditLogs = [];
+    }
+    return info;
+  } finally {
+    state.claimVerifying = false;
+    notify();
+  }
 }
 
 // ---------- Auth Operations ----------
@@ -175,7 +266,7 @@ export function startAuthListener(onReady) {
       return;
     }
 
-    // Step 1: Firebase Auth succeeded — hold UI on claim verification gate
+    // Step 1: Firebase Auth succeeded — hold UI on role verification gate
     state.user = user;
     state.claimVerifying = true;
     state.claimVerified = false;
@@ -183,29 +274,24 @@ export function startAuthListener(onReady) {
     state.syncStatus = navigator.onLine ? 'connecting' : 'offline';
     notify();
 
-    // Step 2: Verify Firebase Auth Custom Claim (force-refresh token to pick up latest grants/revokes)
+    // Step 2: Verify Firebase Auth Custom Claim + protected users/{uid} Firestore document
     let isAdmin = false;
     try {
       const info = await verifyUserRoleClaim(user, true);
       isAdmin = info.isSuperAdmin;
       state.isSuperAdmin = info.isSuperAdmin;
       state.role = info.role;
+      state.roleSource = info.roleSource;
+      state.adminUserDoc = info.adminUserDoc;
       state.claims = info.claims;
       state.tokenMeta = info.tokenMeta;
     } catch {
-      // Fail-closed: if token refresh fails (e.g. offline), attempt cached token once, otherwise normal user
-      try {
-        const cached = await verifyUserRoleClaim(user, false);
-        isAdmin = cached.isSuperAdmin;
-        state.isSuperAdmin = cached.isSuperAdmin;
-        state.role = cached.role;
-        state.claims = cached.claims;
-        state.tokenMeta = cached.tokenMeta;
-      } catch {
-        state.isSuperAdmin = false;
-        state.role = 'user';
-        state.claims = { role: 'user', superAdmin: false };
-      }
+      // Fail-closed: never grant admin on unexpected error
+      state.isSuperAdmin = false;
+      state.role = 'user';
+      state.roleSource = 'none';
+      state.adminUserDoc = { found: false, isAdmin: false, admin: false, role: '', error: 'Verification error' };
+      state.claims = { role: 'user', admin: false, superAdmin: false };
     } finally {
       state.claimVerifying = false;
       state.claimVerified = true;
@@ -224,7 +310,7 @@ export function startAuthListener(onReady) {
       console.warn('Directory sync notice:', err?.message);
     }
 
-    // Step 4: Attach real-time listeners (platform + user; admin-only ONLY when claim verified)
+    // Step 4: Attach real-time listeners (platform + user; admin-only ONLY when authorization verified)
     attachRealtimeListeners(user.uid);
     attachPlatformListeners(user.uid);
     if (isAdmin) {
@@ -336,6 +422,9 @@ async function syncUserDirectoryEntry(user) {
     const upd = {
       displayName,
       baseCurrency,
+      platform: 'web',
+      appVersion: cleanStr(APP_META.version, 24) || '2.6.0',
+      syncHealth: state.syncStatus === 'error' ? 'degraded' : 'healthy',
       lastSeenAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     };
@@ -349,6 +438,9 @@ async function syncUserDirectoryEntry(user) {
       displayName,
       baseCurrency,
       accountStatus: 'active',
+      platform: 'web',
+      appVersion: cleanStr(APP_META.version, 24) || '2.6.0',
+      syncHealth: 'healthy',
       lastSeenAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -356,6 +448,31 @@ async function syncUserDirectoryEntry(user) {
     if (email) payload.email = email;
     await setDoc(ref, payload);
     state.directoryEntry = { id: user.uid, ...payload, accountStatus: 'active' };
+  }
+  notify();
+}
+
+export async function completeFirstLoginPasswordChange(newPassword) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Not signed in.');
+  if (typeof newPassword !== 'string' || newPassword.length < 10 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+    throw new Error('Use at least 10 characters including letters and numbers.');
+  }
+  await updatePassword(user, newPassword);
+  await updateDoc(doc(db, 'userDirectory', user.uid), {
+    mustChangePassword: false,
+    updatedAt: serverTimestamp()
+  });
+  if (state.directoryEntry) {
+    state.directoryEntry = { ...state.directoryEntry, mustChangePassword: false };
+  }
+  if (state.claims) {
+    state.claims = { ...state.claims, mustChangePassword: false };
+  }
+  if (state.isSuperAdmin) {
+    try {
+      await writeAuditLog('ADMIN_PASSWORD_CHANGED', user.uid, 'Completed forced first-login password change');
+    } catch {}
   }
   notify();
 }
@@ -969,7 +1086,7 @@ export async function deleteAllCloudUserData() {
 function requireSuperAdminClient() {
   const user = auth.currentUser;
   if (!user || !state.isSuperAdmin) {
-    throw new Error('Super Admin custom claim is required for this action.');
+    throw new Error('Verified administrator authorization is required for this action.');
   }
   return user;
 }
@@ -998,6 +1115,11 @@ export async function saveSystemConfig(input) {
     allowNewSignups: input.allowNewSignups !== false,
     minSupportedVersion: cleanStr(input.minSupportedVersion, 24) || '2.6.0',
     defaultCurrency: normalizeCurrency(input.defaultCurrency || DEFAULT_BASE_CURRENCY),
+    featureFlags: {
+      smsDetectionEnabled: input.featureFlags?.smsDetectionEnabled !== false,
+      aiAssistantEnabled: input.featureFlags?.aiAssistantEnabled !== false,
+      multiCurrencyEnabled: input.featureFlags?.multiCurrencyEnabled !== false
+    },
     updatedByUid: user.uid,
     updatedAt: serverTimestamp()
   };
@@ -1010,8 +1132,16 @@ export async function saveSystemConfig(input) {
   await writeAuditLog(
     'SYSTEM_CONFIG_UPDATE',
     'systemConfig/main',
-    `maintenanceMode=${payload.maintenanceMode}, allowNewSignups=${payload.allowNewSignups}, minVer=${payload.minSupportedVersion}`
+    `maintenanceMode=${payload.maintenanceMode}, allowNewSignups=${payload.allowNewSignups}, smsFlag=${payload.featureFlags.smsDetectionEnabled}, aiFlag=${payload.featureFlags.aiAssistantEnabled}`
   );
+}
+
+export async function sendAdminPasswordReset(email) {
+  requireSuperAdminClient();
+  const cleanEmail = cleanStr(email, 160);
+  if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('User has no valid email address.');
+  await sendPasswordResetEmail(auth, cleanEmail);
+  await writeAuditLog('PASSWORD_RESET_EMAIL', cleanEmail, `Sent password reset instructions to ${cleanEmail}`);
 }
 
 export async function saveAnnouncement(input, existingId = null) {

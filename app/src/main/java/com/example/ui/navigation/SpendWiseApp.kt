@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
@@ -69,6 +71,7 @@ import com.example.data.model.SubscriptionStatus
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransactionType
+import com.example.data.remote.AdminRepository
 import com.example.data.remote.NetworkMonitor
 import com.example.data.remote.SpendWiseRepository
 import com.example.notifications.NotificationScheduler
@@ -80,6 +83,7 @@ import com.example.ui.screens.AccountDetailsScreen
 import com.example.ui.screens.AccountsListScreen
 import com.example.ui.screens.AddEditAccountScreen
 import com.example.ui.screens.AddEditTransactionSheet
+import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AppLockOverlayScreen
@@ -139,6 +143,7 @@ object SpendWiseRoutes {
     const val NET_WORTH = "net_worth"
     const val IMPORT_EXPORT = "import_export"
     const val SECURITY = "security"
+    const val ADMIN_PANEL = "admin_panel"
 
     fun accountEdit(accountId: String): String = "account_edit/${Uri.encode(accountId)}"
     fun accountDetails(accountId: String): String = "account_details/${Uri.encode(accountId)}"
@@ -229,6 +234,10 @@ private fun AuthenticatedSpendWiseApp(
                     appContext = app.applicationContext
                 )
                 val aiRepo = SpendWiseAiRepository(currencyManager)
+                val adminRepo = AdminRepository(
+                    db = firestore,
+                    auth = Firebase.auth
+                )
                 SpendWiseViewModel(
                     repository = repo,
                     aiRepository = aiRepo,
@@ -236,11 +245,23 @@ private fun AuthenticatedSpendWiseApp(
                     preferencesStore = preferencesStore,
                     networkMonitor = networkMonitor,
                     currentUserId = currentUserId,
-                    appContext = app.applicationContext
+                    appContext = app.applicationContext,
+                    adminRepository = adminRepo
                 )
             }
         }
     )
+
+    val adminClaimInfo by viewModel.adminClaimInfo.collectAsStateWithLifecycle()
+    val ownDirectoryEntry by viewModel.ownDirectoryEntry.collectAsStateWithLifecycle()
+    val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
+    val announcements by viewModel.announcements.collectAsStateWithLifecycle()
+    val adminUsers by viewModel.adminUsers.collectAsStateWithLifecycle()
+    val adminAuditLogs by viewModel.adminAuditLogs.collectAsStateWithLifecycle()
+
+    LaunchedEffect(currentUserId) {
+        viewModel.initializeAdminSession()
+    }
 
     // Root-shared state only; screen-specific flows stay scoped inside their NavHost destinations
     val profile by viewModel.profile.collectAsStateWithLifecycle()
@@ -370,6 +391,15 @@ private fun AuthenticatedSpendWiseApp(
                         icon = { Icon(Icons.Rounded.Person, contentDescription = "Profile") },
                         label = { Text(stringResource(R.string.nav_profile)) }
                     )
+                    if (adminClaimInfo.isAdmin) {
+                        NavigationRailItem(
+                            selected = currentRoute == SpendWiseRoutes.ADMIN_PANEL,
+                            onClick = { navController.navigate(SpendWiseRoutes.ADMIN_PANEL) { launchSingleTop = true } },
+                            icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = "Admin Panel") },
+                            label = { Text("Admin") },
+                            modifier = Modifier.testTag("rail_admin_panel_button")
+                        )
+                    }
                 }
             }
 
@@ -632,7 +662,12 @@ private fun AuthenticatedSpendWiseApp(
                             },
                             onDeleteAccount = {
                                 viewModel.deleteAccount(onDeleted = onSignedOut)
-                            }
+                            },
+                            isAdmin = adminClaimInfo.isAdmin,
+                            isAdminVerifying = adminClaimInfo.isVerifying || !adminClaimInfo.verified,
+                            userRoleLabel = if (adminClaimInfo.isAdmin) "Super Admin" else "Standard User",
+                            onOpenAdminPanel = { navController.navigate(SpendWiseRoutes.ADMIN_PANEL) },
+                            onRefreshClaims = viewModel::refreshAdminClaims
                         )
                     }
 
@@ -896,15 +931,41 @@ private fun AuthenticatedSpendWiseApp(
                     composable(SpendWiseRoutes.SOURCE_MAPPING) {
                         val sources by viewModel.notificationSources.collectAsStateWithLifecycle()
                         val detected by viewModel.detectedTransactions.collectAsStateWithLifecycle()
+                        val smsMappings by viewModel.smsSenderMappings.collectAsStateWithLifecycle()
                         NotificationSourceMappingScreen(
                             sources = sources,
                             accounts = accounts,
                             detectedTransactions = detected,
+                            smsSenderMappings = smsMappings,
                             onBack = { navController.popBackStack() },
                             onSaveSource = viewModel::saveNotificationSourceFull,
                             onToggleSource = { src, enabled -> viewModel.toggleNotificationSource(src.packageName, enabled) },
                             onDeleteSource = viewModel::deleteNotificationSourceMapping,
+                            onSaveSmsMapping = viewModel::saveSmsSenderMapping,
+                            onToggleSmsMapping = { mapping, enabled -> viewModel.toggleSmsSenderMapping(mapping.id, enabled) },
+                            onDeleteSmsMapping = viewModel::deleteSmsSenderMapping,
                             onOpenTestCenter = { navController.navigate(SpendWiseRoutes.READER_TEST_CENTER) }
+                        )
+                    }
+
+                    composable(SpendWiseRoutes.ADMIN_PANEL) {
+                        AdminPanelScreen(
+                            currentUid = currentUserId,
+                            currentEmail = profile?.email ?: Firebase.auth.currentUser?.email.orEmpty(),
+                            claimInfo = adminClaimInfo,
+                            users = adminUsers,
+                            systemConfig = systemConfig,
+                            announcements = announcements,
+                            auditLogs = adminAuditLogs,
+                            onBack = { navController.popBackStack() },
+                            onRefreshClaims = viewModel::refreshAdminClaims,
+                            onUpdateUserStatus = viewModel::updateAdminUserStatus,
+                            onUpdateUserNote = viewModel::updateAdminUserNote,
+                            onSendPasswordReset = viewModel::sendAdminPasswordReset,
+                            onDeleteDirectoryUser = viewModel::deleteAdminDirectoryUser,
+                            onSaveSystemConfig = viewModel::saveAdminSystemConfig,
+                            onSaveAnnouncement = viewModel::saveAdminAnnouncement,
+                            onDeleteAnnouncement = viewModel::deleteAdminAnnouncement
                         )
                     }
 
@@ -1148,6 +1209,119 @@ private fun AuthenticatedSpendWiseApp(
                 onVerifyPin = viewModel::verifyPinAndUnlock,
                 onBiometricUnlocked = viewModel::unlockViaBiometric,
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Suspended account gate (never locks out verified administrators)
+        if (!adminClaimInfo.isAdmin && ownDirectoryEntry?.accountStatus == "suspended") {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                title = { androidx.compose.material3.Text("Account Suspended") },
+                text = {
+                    androidx.compose.material3.Text(
+                        ownDirectoryEntry?.suspendedReason?.ifBlank {
+                            "Your account has been suspended by an administrator. Contact support for assistance."
+                        } ?: "Your account has been suspended by an administrator."
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            signOutUser(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                beforeSignOut = { viewModel.clearLocalOnSignOut() },
+                                onSignOutComplete = onSignedOut
+                            )
+                        }
+                    ) {
+                        androidx.compose.material3.Text("Sign Out")
+                    }
+                }
+            )
+        }
+
+        // Forced first-login password change gate (e.g. initial bootstrap admin temporary password)
+        val mustChangePwd = adminClaimInfo.mustChangePassword || ownDirectoryEntry?.mustChangePassword == true
+        if (mustChangePwd && ownDirectoryEntry?.accountStatus != "suspended") {
+            var newPwd by remember { mutableStateOf("") }
+            var confirmPwd by remember { mutableStateOf("") }
+            var pwdErr by remember { mutableStateOf<String?>(null) }
+            var savingPwd by remember { mutableStateOf(false) }
+
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                title = { androidx.compose.material3.Text("Password Change Required") },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.Text(
+                            "For security, please replace your temporary password with a new strong password (at least 10 characters with letters and numbers)."
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = newPwd,
+                            onValueChange = { newPwd = it; pwdErr = null },
+                            label = { androidx.compose.material3.Text("New Password") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = confirmPwd,
+                            onValueChange = { confirmPwd = it; pwdErr = null },
+                            label = { androidx.compose.material3.Text("Confirm New Password") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (pwdErr != null) {
+                            androidx.compose.material3.Text(
+                                text = pwdErr.orEmpty(),
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        enabled = !savingPwd,
+                        onClick = {
+                            val hasLetter = newPwd.any { it.isLetter() }
+                            val hasDigit = newPwd.any { it.isDigit() }
+                            when {
+                                newPwd.length < 10 || !hasLetter || !hasDigit ->
+                                    pwdErr = "Use 10+ characters including letters and numbers."
+                                newPwd != confirmPwd ->
+                                    pwdErr = "Passwords do not match."
+                                else -> {
+                                    savingPwd = true
+                                    viewModel.completeForcedPasswordChange(newPwd) { ok, err ->
+                                        savingPwd = false
+                                        if (!ok) pwdErr = err ?: "Could not update password."
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        androidx.compose.material3.Text(if (savingPwd) "Saving..." else "Update Password")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            signOutUser(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                beforeSignOut = { viewModel.clearLocalOnSignOut() },
+                                onSignOutComplete = onSignedOut
+                            )
+                        }
+                    ) {
+                        androidx.compose.material3.Text("Sign Out")
+                    }
+                }
             )
         }
         }

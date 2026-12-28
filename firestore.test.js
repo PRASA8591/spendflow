@@ -638,4 +638,224 @@ test("Super Admin custom claim RBAC: enforces claim checks, immutable audit logs
   await assertFails(adminByClaimDb.collection("auditLogs").doc("log_1").delete());
 });
 
+test("Admin claim ({admin:true}), featureFlags, mustChangePassword, and suspended account write blocking", async () => {
+  const adminUid = "admin_claim_001";
+  const adminDb = testEnv
+    .authenticatedContext(adminUid, { admin: true, role: "super_admin", email: "admin@prasatek.lk" })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com" }).firestore();
+  const created = new Date(Date.now() - 6000);
+  const later = new Date(Date.now() - 1000);
+  const millis = Date.now() - 5000;
 
+  // Admin using { admin: true } can write systemConfig with validated featureFlags
+  await assertSucceeds(
+    adminDb.collection("systemConfig").doc("main").set({
+      maintenanceMode: false,
+      maintenanceMessage: "Healthy",
+      allowNewSignups: true,
+      minSupportedVersion: "2.6.0",
+      defaultCurrency: "LKR",
+      featureFlags: {
+        smsDetectionEnabled: true,
+        aiAssistantEnabled: true,
+        multiCurrencyEnabled: true,
+      },
+      updatedByUid: adminUid,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid featureFlag key must fail
+  await assertFails(
+    adminDb.collection("systemConfig").doc("main").update({
+      featureFlags: { rogueFlag: true },
+      updatedByUid: adminUid,
+      updatedAt: later,
+    })
+  );
+
+  // Seed Alice directory entry with mustChangePassword: true and active status
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("userDirectory").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      baseCurrency: "LKR",
+      accountStatus: "active",
+      mustChangePassword: true,
+      platform: "android",
+      appVersion: "2.6.0",
+      syncHealth: "healthy",
+      lastSeenAt: created,
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+
+  // Alice can clear her own mustChangePassword flag to false
+  await assertSucceeds(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      mustChangePassword: false,
+      updatedAt: later,
+    })
+  );
+
+  // Alice CANNOT set mustChangePassword back to true after clearing
+  await assertFails(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      mustChangePassword: true,
+      updatedAt: later,
+    })
+  );
+
+  // Admin suspends Alice
+  await assertSucceeds(
+    adminDb.collection("userDirectory").doc(ALICE_UID).update({
+      accountStatus: "suspended",
+      suspendedReason: "Blocked for policy review",
+      updatedAt: later,
+    })
+  );
+
+  // Suspended Alice is BLOCKED from creating transactions or accounts
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/transactions`).doc("tx_blocked").set({
+      userId: ALICE_UID,
+      type: "expense",
+      amount: 100,
+      currency: "LKR",
+      categoryId: "food",
+      categoryName: "Food",
+      paymentMethod: "Cash",
+      transactionDateMillis: millis,
+      deleted: false,
+      clientUpdatedAtMillis: millis,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/accounts`).doc("acc_blocked").set({
+      userId: ALICE_UID,
+      name: "Blocked",
+      type: "bank",
+      initialBalance: 0,
+      currency: "LKR",
+      iconKey: "bank",
+      colorHex: "#10B981",
+      archived: false,
+      deleted: false,
+      clientUpdatedAtMillis: millis,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin STILL cannot read Alice's private transactions
+  await assertFails(adminDb.collection(`users/${ALICE_UID}/transactions`).get());
+});
+
+test("Protected users/{uid} document grants superadmin metadata access and blocks client self-promotion", async () => {
+  const DOC_ADMIN_UID = "doc_admin_uid";
+  const PARTIAL_ADMIN_UID = "partial_admin_uid";
+  const CLAIM_NO_UNDERSCORE_UID = "claim_superadmin_uid";
+  const now = new Date("2026-12-27T12:00:00Z");
+
+  // Seed protected root users/{uid} documents as server/Admin SDK (rules disabled)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(DOC_ADMIN_UID).set({
+      admin: true,
+      role: "superadmin",
+    });
+    await db.collection("users").doc(PARTIAL_ADMIN_UID).set({
+      admin: true,
+      role: "user",
+    });
+    await db.collection("users").doc(ALICE_UID).set({
+      admin: false,
+      role: "user",
+    });
+    await db.collection("userDirectory").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      baseCurrency: "LKR",
+      accountStatus: "active",
+      platform: "android",
+      appVersion: "2.6.0",
+      syncHealth: "healthy",
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const docAdminDb = testEnv.authenticatedContext(DOC_ADMIN_UID, { email: "admin@prasatek.lk" }).firestore();
+  const partialAdminDb = testEnv.authenticatedContext(PARTIAL_ADMIN_UID, { email: "admin@prasatek.lk" }).firestore();
+  const claimNoUnderscoreDb = testEnv.authenticatedContext(CLAIM_NO_UNDERSCORE_UID, { role: "superadmin" }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com" }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "admin@prasatek.lk" }).firestore();
+
+  // 1. Admin with users/{uid} = { admin: true, role: "superadmin" } can read OWN doc
+  await assertSucceeds(docAdminDb.collection("users").doc(DOC_ADMIN_UID).get());
+  // 2. Doc admin can list userDirectory, write systemConfig/main, create announcements, append auditLogs
+  await assertSucceeds(docAdminDb.collection("userDirectory").get());
+  await assertSucceeds(
+    docAdminDb.collection("systemConfig").doc("main").set({
+      maintenanceMode: false,
+      maintenanceMessage: "Operational",
+      allowNewSignups: true,
+      minSupportedVersion: "2.6.0",
+      defaultCurrency: "LKR",
+      updatedByUid: DOC_ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    docAdminDb.collection("adminAnnouncements").doc("ann_doc_admin").set({
+      title: "Maintenance Notice",
+      body: "System check complete",
+      severity: "info",
+      active: true,
+      createdByUid: DOC_ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    docAdminDb.collection("auditLogs").doc("log_doc_admin").set({
+      actorUid: DOC_ADMIN_UID,
+      actorEmail: "admin@prasatek.lk",
+      action: "SYSTEM_CONFIG_UPDATE",
+      target: "systemConfig/main",
+      summary: "Verified via protected users/{uid}",
+      createdAt: now,
+    })
+  );
+  // 3. Doc admin STILL CANNOT read Alice's private financial records
+  await assertFails(docAdminDb.collection(`users/${ALICE_UID}/transactions`).get());
+  await assertFails(docAdminDb.collection(`users/${ALICE_UID}/accounts`).get());
+
+  // 4. Custom claim { role: "superadmin" } (without underscore) also works
+  await assertSucceeds(claimNoUnderscoreDb.collection("userDirectory").get());
+
+  // 5. Partial/invalid admin doc ({ admin: true, role: "user" }) is DENIED admin access
+  await assertFails(partialAdminDb.collection("userDirectory").get());
+  await assertFails(partialAdminDb.collection("auditLogs").get());
+
+  // 6. Ordinary user using email admin@prasatek.lk with NO claim & NO users/{uid} doc is DENIED
+  await assertFails(bobDb.collection("userDirectory").get());
+  await assertFails(bobDb.collection("auditLogs").get());
+
+  // 7. Ordinary users CANNOT list /users or read another user's /users/{uid} doc
+  await assertFails(aliceDb.collection("users").get());
+  await assertFails(aliceDb.collection("users").doc(DOC_ADMIN_UID).get());
+
+  // 8. Clients CANNOT create, update, or delete /users/{uid} to self-promote
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ admin: true, role: "superadmin" }));
+  await assertFails(bobDb.collection("users").doc(BOB_UID).set({ admin: true, role: "superadmin" }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
+  await assertFails(docAdminDb.collection("users").doc(DOC_ADMIN_UID).update({ role: "user" }));
+});

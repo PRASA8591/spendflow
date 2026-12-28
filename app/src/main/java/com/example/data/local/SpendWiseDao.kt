@@ -555,6 +555,31 @@ interface SpendWiseDao {
     @Query("DELETE FROM bank_parser_templates WHERE id = :id")
     suspend fun deleteBankParserTemplateById(id: String)
 
+    // --- Simple SMS Sender Name Mappings (Local-Only) ---
+    @Query("SELECT * FROM sms_sender_mappings WHERE userId = :userId ORDER BY senderName ASC")
+    fun observeSmsSenderMappings(userId: String): Flow<List<SmsSenderMappingEntity>>
+
+    @Query("SELECT * FROM sms_sender_mappings WHERE userId = :userId ORDER BY senderName ASC")
+    suspend fun getSmsSenderMappingsSync(userId: String): List<SmsSenderMappingEntity>
+
+    @Query("SELECT * FROM sms_sender_mappings WHERE userId = :userId AND enabled = 1 ORDER BY senderName ASC")
+    suspend fun getEnabledSmsSenderMappingsSync(userId: String): List<SmsSenderMappingEntity>
+
+    @Query("SELECT * FROM sms_sender_mappings WHERE userId = :userId AND senderName = :senderName LIMIT 1")
+    suspend fun getSmsSenderMappingByName(userId: String, senderName: String): SmsSenderMappingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSmsSenderMapping(mapping: SmsSenderMappingEntity)
+
+    @Query("UPDATE sms_sender_mappings SET enabled = :enabled, updatedAtMillis = :updatedAtMillis WHERE id = :id")
+    suspend fun setSmsSenderMappingEnabled(id: String, enabled: Boolean, updatedAtMillis: Long)
+
+    @Query("UPDATE sms_sender_mappings SET lastDetectedAtMillis = :timestampMillis, detectedCount = detectedCount + 1, updatedAtMillis = :timestampMillis WHERE id = :id")
+    suspend fun recordSmsSenderDetection(id: String, timestampMillis: Long)
+
+    @Query("DELETE FROM sms_sender_mappings WHERE id = :id")
+    suspend fun deleteSmsSenderMappingById(id: String)
+
     // --- Account Wipe ---
     @Query("DELETE FROM finance_profiles WHERE userId = :userId")
     suspend fun deleteFinanceProfilesForUser(userId: String)
@@ -618,4 +643,7 @@ interface SpendWiseDao {
 
     @Query("DELETE FROM bank_parser_templates WHERE userId = :userId")
     suspend fun deleteBankParserTemplatesForUser(userId: String)
+
+    @Query("DELETE FROM sms_sender_mappings WHERE userId = :userId")
+    suspend fun deleteSmsSenderMappingsForUser(userId: String)
 }

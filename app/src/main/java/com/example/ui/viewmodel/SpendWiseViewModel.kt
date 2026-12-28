@@ -28,6 +28,7 @@ import com.example.data.local.PreferencesStore
 import com.example.data.local.RecurringTransactionEntity
 import com.example.data.local.SavingsGoalEntity
 import com.example.data.local.SecurityPrefs
+import com.example.data.local.SmsSenderMappingEntity
 import com.example.data.local.SubscriptionEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransferEntity
@@ -61,14 +62,20 @@ import com.example.data.model.TransactionType
 import com.example.data.ocr.ParsedReceiptData
 import com.example.data.ocr.ReceiptOcrEngine
 import com.example.data.remote.AccountHasHistoryException
+import com.example.data.remote.AdminAnnouncement
+import com.example.data.remote.AdminAuditLog
+import com.example.data.remote.AdminClaimInfo
+import com.example.data.remote.AdminRepository
 import com.example.data.remote.CategoryInUseException
 import com.example.data.remote.CsvImportExportManager
+import com.example.data.remote.DirectoryUser
 import com.example.data.remote.ExportFilterCriteria
 import com.example.data.remote.NetworkMonitor
 import com.example.data.remote.ParsedCsvRow
 import com.example.data.remote.ReportExporter
 import com.example.data.remote.SpendWiseRepository
 import com.example.data.remote.SyncState
+import com.example.data.remote.SystemConfigData
 import com.example.data.security.PinSecurityHelper
 import com.example.notifications.reader.DetectedTransactionRepository
 import com.example.notifications.reader.DetectionOutcome
@@ -155,7 +162,8 @@ class SpendWiseViewModel(
     private val preferencesStore: PreferencesStore,
     private val networkMonitor: NetworkMonitor,
     val currentUserId: String,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val adminRepository: AdminRepository? = null
 ) : ViewModel() {
 
     companion object {
@@ -298,6 +306,36 @@ class SpendWiseViewModel(
 
     val notificationSources: StateFlow<List<NotificationSourceConfigEntity>> = repository.observeNotificationSources(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val smsSenderMappings: StateFlow<List<SmsSenderMappingEntity>> = detectedTxRepository.observeSmsSenderMappings(currentUserId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    // --- Admin & Platform State (Verified via Firebase Custom Claims & Protected users/{uid} Doc) ---
+    private val _adminClaimInfo = MutableStateFlow(
+        AdminClaimInfo(
+            isVerifying = adminRepository != null,
+            verified = adminRepository == null
+        )
+    )
+    val adminClaimInfo: StateFlow<AdminClaimInfo> = _adminClaimInfo.asStateFlow()
+
+    private val _ownDirectoryEntry = MutableStateFlow<DirectoryUser?>(null)
+    val ownDirectoryEntry: StateFlow<DirectoryUser?> = _ownDirectoryEntry.asStateFlow()
+
+    private val _systemConfig = MutableStateFlow(SystemConfigData())
+    val systemConfig: StateFlow<SystemConfigData> = _systemConfig.asStateFlow()
+
+    private val _announcements = MutableStateFlow<List<AdminAnnouncement>>(emptyList())
+    val announcements: StateFlow<List<AdminAnnouncement>> = _announcements.asStateFlow()
+
+    private val _adminUsers = MutableStateFlow<List<DirectoryUser>>(emptyList())
+    val adminUsers: StateFlow<List<DirectoryUser>> = _adminUsers.asStateFlow()
+
+    private val _adminAuditLogs = MutableStateFlow<List<AdminAuditLog>>(emptyList())
+    val adminAuditLogs: StateFlow<List<AdminAuditLog>> = _adminAuditLogs.asStateFlow()
+
+    private var adminListenersStarted = false
+    private var platformListenersStarted = false
 
     val readerDiagnostics: StateFlow<SanitizedReaderDiagnostics> = preferencesStore.notificationDiagnostics
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SanitizedReaderDiagnostics())
@@ -1830,6 +1868,164 @@ class SpendWiseViewModel(
         }
     }
 
+    // --- Simple SMS Sender Name Auto-Detection Mappings ---
+    fun saveSmsSenderMapping(mapping: SmsSenderMappingEntity) {
+        viewModelScope.launch {
+            detectedTxRepository.saveSmsSenderMapping(mapping.copy(userId = currentUserId))
+            _events.emit("Saved SMS sender mapping '${mapping.senderName.uppercase()}'")
+        }
+    }
+
+    fun toggleSmsSenderMapping(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            detectedTxRepository.toggleSmsSenderMapping(id, enabled)
+            _events.emit(if (enabled) "SMS sender enabled" else "SMS sender disabled")
+        }
+    }
+
+    fun deleteSmsSenderMapping(id: String) {
+        viewModelScope.launch {
+            detectedTxRepository.deleteSmsSenderMapping(id)
+            _events.emit("SMS sender mapping removed")
+        }
+    }
+
+    // --- Role Verification & Admin Operations ---
+    fun initializeAdminSession() {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            // Preserve current isAdmin during verification so menu items do not flicker prematurely
+            _adminClaimInfo.value = _adminClaimInfo.value.copy(isVerifying = true)
+            val info = repo.verifyCurrentClaims(forceRefresh = true)
+            _adminClaimInfo.value = info
+            runCatching {
+                repo.syncCurrentUserDirectory(
+                    displayName = profile.value?.displayName.orEmpty(),
+                    baseCurrency = SupportedCurrency.fromCode(profile.value?.baseCurrency).code,
+                    syncHealth = if (failedSyncOpsCount.value > 0) "degraded" else "healthy"
+                )
+            }
+            if (!platformListenersStarted) {
+                platformListenersStarted = true
+                launch { repo.observeOwnDirectoryEntry(currentUserId).collect { _ownDirectoryEntry.value = it } }
+                launch { repo.observeSystemConfig().collect { _systemConfig.value = it } }
+                launch { repo.observeAnnouncements().collect { _announcements.value = it } }
+            }
+            if (info.isAdmin && !adminListenersStarted) {
+                adminListenersStarted = true
+                launch { repo.observeAdminDirectory().collect { _adminUsers.value = it } }
+                launch { repo.observeAuditLogs().collect { _adminAuditLogs.value = it } }
+            }
+        }
+    }
+
+    fun refreshAdminClaims() {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            _adminClaimInfo.value = _adminClaimInfo.value.copy(isVerifying = true)
+            val info = repo.verifyCurrentClaims(forceRefresh = true)
+            _adminClaimInfo.value = info
+            if (info.isAdmin && !adminListenersStarted) {
+                adminListenersStarted = true
+                launch { repo.observeAdminDirectory().collect { _adminUsers.value = it } }
+                launch { repo.observeAuditLogs().collect { _adminAuditLogs.value = it } }
+            }
+            val sourceLabel = when (info.authorizationSource) {
+                "both" -> "Custom Claim + Firestore users/{uid}"
+                "custom_claim" -> "Custom Claim"
+                "firestore_user_doc" -> "Firestore users/{uid}"
+                else -> "Standard user"
+            }
+            _events.emit(
+                if (info.isAdmin) "Verified Admin (${info.role}) via $sourceLabel"
+                else "Standard user account verified"
+            )
+        }
+    }
+
+    fun completeForcedPasswordChange(newPassword: String, onComplete: (Boolean, String?) -> Unit) {
+        val repo = adminRepository ?: run {
+            onComplete(false, "Admin service unavailable.")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repo.completeForcedPasswordChange(newPassword)
+                val info = repo.verifyCurrentClaims(forceRefresh = true)
+                _adminClaimInfo.value = info
+                _ownDirectoryEntry.value = _ownDirectoryEntry.value?.copy(mustChangePassword = false)
+            }.onSuccess {
+                _events.emit("Password updated successfully")
+                onComplete(true, null)
+            }.onFailure { err ->
+                onComplete(false, err.localizedMessage ?: "Failed to update password. Please sign in again and retry.")
+            }
+        }
+    }
+
+    fun updateAdminUserStatus(target: DirectoryUser, nextStatus: String, reason: String) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateUserStatus(target, nextStatus, reason) }
+                .onSuccess { _events.emit(if (nextStatus == "suspended") "Account suspended" else "Account restored") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to update account status") }
+        }
+    }
+
+    fun updateAdminUserNote(target: DirectoryUser, note: String) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.updateUserRoleNote(target, note) }
+                .onSuccess { _events.emit("Admin label saved") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to update label") }
+        }
+    }
+
+    fun sendAdminPasswordReset(email: String) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.sendPasswordResetInstructions(email) }
+                .onSuccess { _events.emit("Password reset email sent to $email") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to send reset email") }
+        }
+    }
+
+    fun deleteAdminDirectoryUser(target: DirectoryUser) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.deleteDirectoryEntry(target) }
+                .onSuccess { _events.emit("Directory entry removed") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to remove directory entry") }
+        }
+    }
+
+    fun saveAdminSystemConfig(config: SystemConfigData) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.saveSystemConfig(config) }
+                .onSuccess { _events.emit("System configuration saved & audited") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to save system config") }
+        }
+    }
+
+    fun saveAdminAnnouncement(announcement: AdminAnnouncement) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.saveAnnouncement(announcement) }
+                .onSuccess { _events.emit("Announcement saved & audited") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to save announcement") }
+        }
+    }
+
+    fun deleteAdminAnnouncement(announcement: AdminAnnouncement) {
+        val repo = adminRepository ?: return
+        viewModelScope.launch {
+            runCatching { repo.deleteAnnouncement(announcement) }
+                .onSuccess { _events.emit("Announcement deleted") }
+                .onFailure { _events.emit(it.localizedMessage ?: "Failed to delete announcement") }
+        }
+    }
+
     fun runReaderDiagnosticTest(
         packageName: String,
         title: String,
@@ -2122,6 +2318,9 @@ class SpendWiseViewModel(
     }
 
     suspend fun clearLocalOnSignOut() {
+        _adminClaimInfo.value = AdminClaimInfo(isVerifying = false, verified = false)
+        _adminUsers.value = emptyList()
+        _adminAuditLogs.value = emptyList()
         preferencesStore.setActiveUserId(null)
     }
 
