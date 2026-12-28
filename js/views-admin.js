@@ -9,7 +9,9 @@ import { APP_META, DEFAULT_BASE_CURRENCY, FIREBASE_CONFIG, FIRESTORE_DATABASE_ID
 import {
   deleteAnnouncement,
   deleteDirectoryUser,
+  formatVerificationCooldown,
   getVerificationCooldownRemaining,
+  isVerificationRequestInFlight,
   refreshAuthClaims,
   refreshEmailVerificationStatus,
   saveAnnouncement,
@@ -561,19 +563,39 @@ function renderClaimsTab() {
         el('span', { className: 'text-sm fw-600', text: 'Administrator Email Verified' }),
         el('span', { className: `pill ${state.emailVerified ? 'pill-emerald' : 'pill-amber'}`, text: state.emailVerified ? 'Verified' : 'Unverified' })
       ]),
+      !state.emailVerified && state.emailLastError ? el('p', {
+        className: `verify-note ${state.emailRateLimited ? 'warn' : 'error'}`,
+        text: state.emailLastError
+      }) : null,
       el('div', { className: 'flex gap-2 wrap mt-1' }, [
-        !state.emailVerified && user?.email ? el('button', {
-          className: 'btn btn-primary btn-sm',
-          text: getVerificationCooldownRemaining() > 0 ? `Resend in ${getVerificationCooldownRemaining()}s` : 'Send Verification Email',
-          disabled: getVerificationCooldownRemaining() > 0,
-          onClick: async () => {
-            try {
-              const res = await sendVerificationEmailWithCooldown();
-              pushToast(`Verification email requested for ${res.email}. Check inbox & spam.`);
-            } catch (err) { pushToast(err.message, 'error'); }
-          }
-        }) : null,
+        !state.emailVerified && user?.email ? (() => {
+          const rem = getVerificationCooldownRemaining();
+          const busy = isVerificationRequestInFlight();
+          const label = busy
+            ? 'Sending…'
+            : rem > 0
+              ? `Resend in ${formatVerificationCooldown(rem)}`
+              : 'Send Verification Email';
+          return el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            'data-verify-btn': 'admin',
+            text: label,
+            disabled: busy || rem > 0,
+            onClick: async (e) => {
+              const btn = e.currentTarget;
+              if (btn.disabled || isVerificationRequestInFlight()) return;
+              btn.disabled = true;
+              btn.textContent = 'Sending…';
+              try {
+                const res = await sendVerificationEmailWithCooldown();
+                pushToast(`Verification email requested for ${res.email}. Check inbox & spam.`);
+              } catch (err) { pushToast(err.message, err.rateLimited ? 'warn' : 'error'); }
+            }
+          });
+        })() : null,
         el('button', {
+          type: 'button',
           className: 'btn btn-outline btn-sm',
           text: 'Refresh Email Status',
           onClick: async () => {

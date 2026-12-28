@@ -58,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,7 @@ import com.example.data.model.DateFormatters
 import com.example.data.model.SupportedCurrency
 import com.example.data.model.ThemeMode
 import com.example.data.remote.SyncState
+import com.example.ui.auth.EmailCooldownTracker
 import com.example.ui.auth.linkGuestWithEmail
 import com.example.ui.auth.linkGuestWithGoogle
 import com.example.ui.auth.refreshEmailVerificationStatus
@@ -91,6 +93,7 @@ import com.example.ui.auth.resendVerificationEmail
 import com.google.firebase.Firebase
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -394,6 +397,19 @@ fun ProfileScreen(
             }
         } else if (usesPasswordProvider && !isEmailVerified) {
             item {
+                val cooldownKey = "verify_${authUser.uid}"
+                var isSendingVerify by remember(cooldownKey) { mutableStateOf(EmailCooldownTracker.isInFlight(cooldownKey)) }
+                var verifyCooldownSec by remember(cooldownKey) {
+                    mutableIntStateOf(EmailCooldownTracker.remainingSeconds(cooldownKey, context = context))
+                }
+                var verifyErrorMsg by remember(cooldownKey) { mutableStateOf<String?>(null) }
+                LaunchedEffect(verifyCooldownSec) {
+                    if (verifyCooldownSec > 0) {
+                        delay(1000L)
+                        verifyCooldownSec = EmailCooldownTracker.remainingSeconds(cooldownKey, context = context)
+                    }
+                }
+
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
@@ -417,26 +433,55 @@ fun ProfileScreen(
                             )
                         }
                         Text(
-                            text = "Your email (${authUser?.email.orEmpty()}) is not verified yet. Send a verification link, check your inbox/spam folder, then tap Refresh Status.",
+                            text = "Your email (${authUser.email.orEmpty()}) is not verified yet. Send a verification link, check your inbox/spam folder, then tap Refresh Status.",
                             style = MaterialTheme.typography.bodySmall
                         )
+                        if (!verifyErrorMsg.isNullOrBlank()) {
+                            Text(
+                                text = verifyErrorMsg.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
+                                enabled = !isSendingVerify && verifyCooldownSec <= 0,
                                 onClick = {
+                                    isSendingVerify = true
+                                    verifyErrorMsg = null
                                     resendVerificationEmail(
                                         scope = scope,
+                                        context = context,
                                         onSent = {
-                                            onShowMessage("Verification email requested for ${authUser?.email.orEmpty()}. Check inbox & spam (60s resend cooldown).")
+                                            isSendingVerify = false
+                                            verifyCooldownSec = EmailCooldownTracker.remainingSeconds(cooldownKey, context = context)
+                                            onShowMessage("Verification email requested for ${authUser.email.orEmpty()}. Check inbox & spam.")
                                         },
-                                        onError = { onShowMessage(it) }
+                                        onError = { err ->
+                                            isSendingVerify = false
+                                            verifyCooldownSec = EmailCooldownTracker.remainingSeconds(cooldownKey, context = context)
+                                            verifyErrorMsg = err
+                                            onShowMessage(err)
+                                        },
+                                        onRateLimited = { sec ->
+                                            verifyCooldownSec = sec
+                                        }
                                     )
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("profile_resend_verification_button")
-                            ) { Text("Resend Email") }
+                            ) {
+                                Text(
+                                    when {
+                                        isSendingVerify -> "Sending…"
+                                        verifyCooldownSec > 0 -> "Resend in ${EmailCooldownTracker.formatRemaining(verifyCooldownSec)}"
+                                        else -> "Resend Email"
+                                    }
+                                )
+                            }
                             TextButton(
                                 onClick = {
-                                    refreshEmailVerificationStatus(scope) { verified, msg ->
+                                    refreshEmailVerificationStatus(scope) { _, msg ->
                                         authRefreshTick++
                                         onRefreshClaims()
                                         onShowMessage(msg)

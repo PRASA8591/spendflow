@@ -271,6 +271,7 @@ export function startAuthListener(onReady) {
     // Step 1: Firebase Auth succeeded — hold UI on role verification gate
     state.user = user;
     state.emailVerified = Boolean(user.emailVerified);
+    state.emailCooldownUntil = readPersistedCooldownUntil(user.uid);
     state.claimVerifying = true;
     state.claimVerified = false;
     state.authReady = true;
@@ -333,12 +334,11 @@ export async function registerWithEmail(displayName, email, password) {
   const name = cleanStr(displayName, 80) || 'PrasaTek SpendFlow User';
   await updateProfile(res.user, { displayName: name });
   await ensureProfileDoc(res.user, name);
-  try {
-    await sendEmailVerification(res.user);
-    state.emailCooldownUntil = Date.now() + 60_000;
-    pushToast(`Verification email sent to ${res.user.email}. Check inbox & spam.`);
-  } catch (err) {
-    pushToast(`Account created, but verification email could not be sent: ${err?.code || err?.message}`, 'warn');
+  const sendRes = await sendVerificationInternal(res.user, { silentGuard: true });
+  if (sendRes.ok) {
+    pushToast(`Verification email requested for ${res.user.email}. Check inbox & spam.`);
+  } else {
+    pushToast(`Account created, but verification email was not sent: ${sendRes.message}`, 'warn');
   }
   return res.user;
 }
@@ -365,12 +365,11 @@ export async function upgradeGuestWithEmail(email, password, displayName) {
     await updateProfile(res.user, { displayName: cleanStr(displayName, 80) });
   }
   await updateUserProfile({ displayName: displayName || res.user.displayName || 'PrasaTek SpendFlow User', email: email.trim() });
-  try {
-    await sendEmailVerification(res.user);
-    state.emailCooldownUntil = Date.now() + 60_000;
-    pushToast(`Verification email sent to ${res.user.email}. Check inbox & spam.`);
-  } catch (err) {
-    pushToast(`Account upgraded, but verification email failed: ${err?.code || err?.message}`, 'warn');
+  const sendRes = await sendVerificationInternal(res.user, { silentGuard: true });
+  if (sendRes.ok) {
+    pushToast(`Verification email requested for ${res.user.email}. Check inbox & spam.`);
+  } else {
+    pushToast(`Account upgraded, but verification email was not sent: ${sendRes.message}`, 'warn');
   }
   return res.user;
 }
@@ -388,40 +387,166 @@ export async function sendPasswordReset(email) {
   await sendPasswordResetEmail(auth, email.trim());
 }
 
-export function getVerificationCooldownRemaining() {
-  const rem = Number(state.emailCooldownUntil || 0) - Date.now();
+const VERIFY_COOLDOWN_MS = 60_000;
+const VERIFY_RATE_LIMIT_COOLDOWN_MS = 300_000;
+const CONTINUE_URI_FALLBACK_CODES = new Set([
+  'auth/unauthorized-continue-uri',
+  'auth/invalid-continue-uri',
+  'auth/missing-continue-uri'
+]);
+const verificationInFlightUids = new Set();
+
+function cooldownStorageKey(uid) {
+  return `spendflow_verify_cd_${uid}`;
+}
+
+function readPersistedCooldownUntil(uid) {
+  if (!uid) return 0;
+  try {
+    const raw = localStorage.getItem(cooldownStorageKey(uid));
+    const val = Number(raw || 0);
+    return Number.isFinite(val) && val > Date.now() ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function persistCooldownUntil(uid, untilMs) {
+  state.emailCooldownUntil = untilMs;
+  if (!uid) return;
+  try {
+    localStorage.setItem(cooldownStorageKey(uid), String(untilMs));
+  } catch {}
+}
+
+export function formatVerificationCooldown(seconds) {
+  const s = Math.max(0, Math.ceil(Number(seconds) || 0));
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+  }
+  return `${s}s`;
+}
+
+export function getVerificationCooldownRemaining(uidOverride = null) {
+  const uid = uidOverride || auth.currentUser?.uid || state.user?.uid || '';
+  const persisted = readPersistedCooldownUntil(uid);
+  const until = Math.max(Number(state.emailCooldownUntil || 0), persisted);
+  const rem = until - Date.now();
   return rem > 0 ? Math.ceil(rem / 1000) : 0;
 }
 
-export async function sendVerificationEmailWithCooldown() {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in first.');
-  if (!user.email) throw new Error('This account does not have an email address.');
+export function isVerificationRequestInFlight() {
+  const uid = auth.currentUser?.uid || state.user?.uid || '';
+  return Boolean(state.emailRequestInFlight || (uid && verificationInFlightUids.has(uid)));
+}
+
+function mapVerificationEmailError(err) {
+  const code = err?.code || '';
+  if (code === 'auth/too-many-requests') {
+    return 'Too many requests. Firebase has temporarily limited verification requests. Please wait before trying again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while requesting verification email. Please check your connection and try again.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'The email address on this account is invalid.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'This account has been disabled.';
+  }
+  if (code === 'auth/user-token-expired' || code === 'auth/requires-recent-login') {
+    return 'Your session expired. Please sign in again and retry.';
+  }
+  return err?.message || 'Unable to send verification email right now. Please try again later.';
+}
+
+async function sendVerificationInternal(user, { silentGuard = false } = {}) {
+  if (!user) return { ok: false, code: 'no-user', message: 'Please sign in first.' };
+  const uid = user.uid;
+  if (!user.email) return { ok: false, code: 'no-email', message: 'This account does not have an email address.' };
   if (user.emailVerified) {
     state.emailVerified = true;
+    state.emailLastError = '';
+    state.emailRateLimited = false;
     notify();
-    throw new Error('Your email address is already verified.');
+    return { ok: false, code: 'already-verified', message: 'Your email address is already verified.' };
   }
-  const wait = getVerificationCooldownRemaining();
-  if (wait > 0) {
-    throw new Error(`Please wait ${wait} seconds before requesting another verification email.`);
+  if (verificationInFlightUids.has(uid)) {
+    return { ok: false, code: 'in-flight', message: 'A verification email request is already in progress. Please wait.' };
   }
+  const wait = getVerificationCooldownRemaining(uid);
+  if (wait > 0 && !silentGuard) {
+    const label = formatVerificationCooldown(wait);
+    return {
+      ok: false,
+      code: 'cooldown',
+      cooldownSeconds: wait,
+      message: `Please wait ${label} before requesting another verification email.`
+    };
+  }
+
+  verificationInFlightUids.add(uid);
+  state.emailRequestInFlight = true;
+  state.emailLastError = '';
+  notify();
+
+  const uidPrefix = String(uid).slice(0, 6);
   const actionCodeSettings = {
     url: `${window.location.origin}${window.location.pathname}#/profile`,
     handleCodeInApp: false
   };
+
   try {
-    await sendEmailVerification(user, actionCodeSettings);
-  } catch {
-    // Fallback without custom continue URL if origin is not yet allowlisted in Firebase Console
-    await sendEmailVerification(user);
+    try {
+      await sendEmailVerification(user, actionCodeSettings);
+    } catch (firstErr) {
+      const firstCode = firstErr?.code || '';
+      // Only fall back without continue URL if the origin is not yet allowlisted in Firebase Console.
+      // NEVER retry auth/too-many-requests or other errors — retrying doubles requests and extends throttling.
+      if (CONTINUE_URI_FALLBACK_CODES.has(firstCode)) {
+        console.info(`[AuthEmail] Continue URI not allowlisted (${firstCode}) for uid=${uidPrefix}…; retrying once with Firebase default URL.`);
+        await sendEmailVerification(user);
+      } else {
+        throw firstErr;
+      }
+    }
+
+    persistCooldownUntil(uid, Date.now() + VERIFY_COOLDOWN_MS);
+    state.emailRateLimited = false;
+    state.emailLastError = '';
+    console.info(`[AuthEmail] Verification request accepted by Firebase Auth for uid=${uidPrefix}… cooldown=60s`);
+    return { ok: true, email: user.email, cooldownSeconds: 60 };
+  } catch (err) {
+    const code = err?.code || 'unknown';
+    const message = mapVerificationEmailError(err);
+    state.emailLastError = message;
+    if (code === 'auth/too-many-requests') {
+      state.emailRateLimited = true;
+      persistCooldownUntil(uid, Date.now() + VERIFY_RATE_LIMIT_COOLDOWN_MS);
+      console.warn(`[AuthEmail] Firebase rate-limited verification request (${code}) for uid=${uidPrefix}… backoff=300s`);
+    } else {
+      state.emailRateLimited = false;
+      console.warn(`[AuthEmail] Verification request rejected (${code}) for uid=${uidPrefix}…`);
+    }
+    return { ok: false, code, message, rateLimited: code === 'auth/too-many-requests' };
+  } finally {
+    verificationInFlightUids.delete(uid);
+    state.emailRequestInFlight = false;
+    notify();
   }
-  state.emailCooldownUntil = Date.now() + 60_000;
-  try {
-    localStorage.setItem(`spendflow_verify_cd_${user.uid}`, String(state.emailCooldownUntil));
-  } catch {}
-  notify();
-  return { email: user.email, cooldownSeconds: 60 };
+}
+
+export async function sendVerificationEmailWithCooldown() {
+  const res = await sendVerificationInternal(auth.currentUser);
+  if (!res.ok) {
+    const err = new Error(res.message);
+    err.code = res.code;
+    err.rateLimited = Boolean(res.rateLimited);
+    throw err;
+  }
+  return res;
 }
 
 export async function refreshEmailVerificationStatus() {

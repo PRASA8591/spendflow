@@ -18,6 +18,9 @@ export const state = {
   adminUserDoc: null,
   emailVerified: false,
   emailCooldownUntil: 0,
+  emailRequestInFlight: false,
+  emailLastError: '',
+  emailRateLimited: false,
   claims: {},
   tokenMeta: null,
   directoryEntry: null,
@@ -115,6 +118,9 @@ export function resetUserData() {
   state.adminUserDoc = null;
   state.emailVerified = false;
   state.emailCooldownUntil = 0;
+  state.emailRequestInFlight = false;
+  state.emailLastError = '';
+  state.emailRateLimited = false;
   state.claims = {};
   state.tokenMeta = null;
   state.directoryEntry = null;

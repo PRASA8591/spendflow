@@ -82,7 +82,8 @@ object AuthValidator {
                 "ERROR_INVALID_EMAIL" -> "The email address format is invalid."
                 "ERROR_EMAIL_ALREADY_IN_USE" -> "An account with this email already exists. Please sign in instead."
                 "ERROR_WEAK_PASSWORD" -> "Please choose a stronger password (at least 8 characters with letters and numbers)."
-                "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please wait a moment before trying again."
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Too many requests. Firebase has temporarily limited verification requests. Please wait before trying again."
                 "ERROR_USER_DISABLED" -> "This account has been disabled."
                 "ERROR_CREDENTIAL_ALREADY_IN_USE" -> "This account is already linked to another PrasaTek SpendFlow profile."
                 "ERROR_EXPIRED_ACTION_CODE" -> "This verification or reset link has expired. Please request a new email."
@@ -98,23 +99,96 @@ object AuthValidator {
 
 object EmailCooldownTracker {
     const val DEFAULT_COOLDOWN_MS = 60_000L
-    private val lastSentByKey = mutableMapOf<String, Long>()
+    const val RATE_LIMIT_COOLDOWN_MS = 300_000L
+    private const val PREFS_NAME = "spendflow_email_cooldown"
+    private val lastSentUntilByKey = mutableMapOf<String, Long>()
+    private val inFlightKeys = mutableSetOf<String>()
+
+    private fun readPersistedUntil(key: String, context: Context?): Long {
+        if (context == null) return 0L
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(key, 0L)
+        }.getOrDefault(0L)
+    }
+
+    private fun writePersistedUntil(key: String, untilMs: Long, context: Context?) {
+        if (context == null) return
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(key, untilMs)
+                .apply()
+        }
+    }
 
     @Synchronized
-    fun remainingSeconds(key: String, nowMs: Long = System.currentTimeMillis(), cooldownMs: Long = DEFAULT_COOLDOWN_MS): Int {
-        val last = lastSentByKey[key] ?: return 0
-        val remaining = last + cooldownMs - nowMs
+    fun remainingSeconds(
+        key: String,
+        nowMs: Long = System.currentTimeMillis(),
+        context: Context? = null
+    ): Int {
+        val memoryUntil = lastSentUntilByKey[key] ?: 0L
+        val persistedUntil = readPersistedUntil(key, context)
+        val until = maxOf(memoryUntil, persistedUntil)
+        val remaining = until - nowMs
         return if (remaining > 0L) ((remaining + 999L) / 1000L).toInt() else 0
     }
 
     @Synchronized
-    fun recordSent(key: String, nowMs: Long = System.currentTimeMillis()) {
-        lastSentByKey[key] = nowMs
+    fun recordSent(
+        key: String,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+        context: Context? = null
+    ) {
+        val untilMs = nowMs + cooldownMs
+        lastSentUntilByKey[key] = untilMs
+        writePersistedUntil(key, untilMs, context)
+    }
+
+    @Synchronized
+    fun recordRateLimited(
+        key: String,
+        nowMs: Long = System.currentTimeMillis(),
+        context: Context? = null
+    ) {
+        recordSent(key, nowMs, RATE_LIMIT_COOLDOWN_MS, context)
+    }
+
+    @Synchronized
+    fun tryBeginRequest(key: String): Boolean = inFlightKeys.add(key)
+
+    @Synchronized
+    fun finishRequest(key: String) {
+        inFlightKeys.remove(key)
+    }
+
+    @Synchronized
+    fun isInFlight(key: String): Boolean = inFlightKeys.contains(key)
+
+    fun formatRemaining(seconds: Int): String {
+        val s = seconds.coerceAtLeast(0)
+        return if (s >= 60) {
+            val m = s / 60
+            val rem = s % 60
+            if (rem > 0) "${m}m ${rem}s" else "${m}m"
+        } else {
+            "${s}s"
+        }
     }
 
     @Synchronized
     fun resetForTest(key: String? = null) {
-        if (key == null) lastSentByKey.clear() else lastSentByKey.remove(key)
+        if (key == null) {
+            lastSentUntilByKey.clear()
+            inFlightKeys.clear()
+        } else {
+            lastSentUntilByKey.remove(key)
+            inFlightKeys.remove(key)
+        }
     }
 }
 
@@ -255,10 +329,20 @@ fun registerWithEmail(
                         .build()
                     user.updateProfile(profileUpdate).await()
                 }
-                val verifiedSent = runCatching {
+                val cooldownKey = "verify_${user.uid}"
+                val verifiedSent = try {
                     user.sendEmailVerification().await()
+                    EmailCooldownTracker.recordSent(cooldownKey)
                     true
-                }.getOrDefault(false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS") {
+                        EmailCooldownTracker.recordRateLimited(cooldownKey)
+                    }
+                    Log.w("AuthEmail", "Initial verification send rejected: ${(e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName}")
+                    false
+                }
                 onAuthSuccess(verifiedSent)
             } else {
                 onAuthError("Account creation did not return a valid session.")
@@ -343,10 +427,20 @@ fun linkGuestWithEmail(
                     .build()
                 user.updateProfile(profileUpdate).await()
             }
-            val verificationSent = runCatching {
+            val cooldownKey = "verify_${user.uid}"
+            val verificationSent = try {
                 user.sendEmailVerification().await()
+                EmailCooldownTracker.recordSent(cooldownKey)
                 true
-            }.getOrDefault(false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS") {
+                    EmailCooldownTracker.recordRateLimited(cooldownKey)
+                }
+                Log.w("AuthEmail", "Linked verification send rejected: ${(e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName}")
+                false
+            }
             onSuccess(trimmedName, email.trim(), verificationSent)
         } catch (e: CancellationException) {
             throw e
@@ -410,7 +504,9 @@ fun linkGuestWithGoogle(
 fun resendVerificationEmail(
     scope: CoroutineScope,
     onSent: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    context: Context? = null,
+    onRateLimited: (cooldownSeconds: Int) -> Unit = {}
 ) {
     val user = Firebase.auth.currentUser
     if (user == null) {
@@ -425,22 +521,36 @@ fun resendVerificationEmail(
         onError("Your email address is already verified.")
         return
     }
-    val waitSec = EmailCooldownTracker.remainingSeconds("verify_${user.uid}")
+    val key = "verify_${user.uid}"
+    val waitSec = EmailCooldownTracker.remainingSeconds(key, context = context)
     if (waitSec > 0) {
-        onError("Please wait $waitSec seconds before requesting another verification email.")
+        onError("Please wait ${EmailCooldownTracker.formatRemaining(waitSec)} before requesting another verification email.")
+        return
+    }
+    if (!EmailCooldownTracker.tryBeginRequest(key)) {
+        onError("A verification email request is already in progress. Please wait.")
         return
     }
     scope.launch {
         try {
             user.sendEmailVerification().await()
-            EmailCooldownTracker.recordSent("verify_${user.uid}")
-            Log.i("AuthEmail", "Verification send request accepted by Firebase Auth for uid=${user.uid.take(6)}…")
+            EmailCooldownTracker.recordSent(key, context = context)
+            Log.i("AuthEmail", "Verification send request accepted by Firebase Auth for uid=${user.uid.take(6)}… cooldown=60s")
             onSent()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("AuthEmail", "Verification email request failed: ${e.javaClass.simpleName}")
+            val code = (e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName
+            if (e is FirebaseAuthException && e.errorCode == "ERROR_TOO_MANY_REQUESTS") {
+                EmailCooldownTracker.recordRateLimited(key, context = context)
+                onRateLimited((EmailCooldownTracker.RATE_LIMIT_COOLDOWN_MS / 1000L).toInt())
+                Log.w("AuthEmail", "Firebase rate-limited verification request ($code) for uid=${user.uid.take(6)}… backoff=300s")
+            } else {
+                Log.w("AuthEmail", "Verification email request rejected ($code) for uid=${user.uid.take(6)}…")
+            }
             onError(AuthValidator.mapAuthException(e))
+        } finally {
+            EmailCooldownTracker.finishRequest(key)
         }
     }
 }

@@ -290,44 +290,90 @@
   text-overflow: ellipsis;
 }
 
-.topbar-signout-btn {
-  display: inline-flex;
+.topbar-actions {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(220, 38, 38, 0.35);
-  background: rgba(220, 38, 38, 0.08);
-  color: #B91C1C;
-  font-size: 0.82rem;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.topbar-signout-btn:hover {
-  background: rgba(220, 38, 38, 0.16);
-  border-color: rgba(220, 38, 38, 0.55);
-}
-
-[data-theme="dark"] .topbar-signout-btn {
-  color: #FCA5A5;
-  border-color: rgba(248, 113, 113, 0.4);
-  background: rgba(239, 68, 68, 0.14);
-}
-
-.topbar-signout-btn svg {
-  width: 15px;
-  height: 15px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-@media (max-width: 640px) {
+.topbar-signout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.topbar-signout-btn:hover,
+.topbar-signout-btn:focus-visible {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger-ink);
+  outline: none;
+}
+
+.topbar-signout-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.topbar-signout-label {
+  display: inline;
+}
+
+.verify-note {
+  font-size: 0.8rem;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  margin: 0;
+}
+
+.verify-note.warn {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+.verify-note.error {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+@media (max-width: 1023px) {
   .topbar-signout-btn {
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 0.76rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar-actions {
+    gap: 6px;
+  }
+  .topbar-signout-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+  }
+  .topbar-signout-label {
+    display: none;
   }
 }
 

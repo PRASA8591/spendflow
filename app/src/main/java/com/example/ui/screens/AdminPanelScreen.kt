@@ -52,12 +52,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,9 +73,11 @@ import com.example.data.remote.AdminEmailDeliveryLog
 import com.example.data.remote.DirectoryUser
 import com.example.data.remote.SystemConfigData
 import com.example.data.remote.SystemFeatureFlags
+import com.example.ui.auth.EmailCooldownTracker
 import com.example.ui.auth.refreshEmailVerificationStatus
 import com.example.ui.auth.resendVerificationEmail
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 
 private const val USERS_PER_PAGE = 10
 
@@ -662,6 +666,19 @@ private fun AdminSecurityTab(
     onShowMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val cooldownKey = "verify_$currentUid"
+    var isSendingVerify by remember(cooldownKey) { mutableStateOf(EmailCooldownTracker.isInFlight(cooldownKey)) }
+    var verifyCooldownSec by remember(cooldownKey) {
+        mutableIntStateOf(EmailCooldownTracker.remainingSeconds(cooldownKey, context = context))
+    }
+    var verifyErrorMsg by remember(cooldownKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(verifyCooldownSec) {
+        if (verifyCooldownSec > 0) {
+            delay(1000L)
+            verifyCooldownSec = EmailCooldownTracker.remainingSeconds(cooldownKey, context = context)
+        }
+    }
     val mustChangeCount = users.count { it.mustChangePassword }
     val suspendedCount = users.count { it.accountStatus == "suspended" }
     val unverifiedCount = users.count { it.emailVerified == false }
@@ -707,18 +724,49 @@ private fun AdminSecurityTab(
                     AdminMetaRow("mustChangePassword", claimInfo.mustChangePassword.toString())
                     AdminMetaRow("Provider", claimInfo.signInProvider.ifBlank { "—" })
                     AdminMetaRow("Token Expires", if (claimInfo.expiresAtMillis > 0) DateFormatters.formatDateTimeShort(claimInfo.expiresAtMillis) else "—")
+                    if (!claimInfo.emailVerified && !verifyErrorMsg.isNullOrBlank()) {
+                        Text(
+                            text = verifyErrorMsg.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!claimInfo.emailVerified && currentEmail.isNotBlank()) {
                             Button(
+                                enabled = !isSendingVerify && verifyCooldownSec <= 0,
                                 onClick = {
+                                    isSendingVerify = true
+                                    verifyErrorMsg = null
                                     resendVerificationEmail(
                                         scope = scope,
-                                        onSent = { onShowMessage("Verification email requested for $currentEmail (check inbox & spam).") },
-                                        onError = { onShowMessage(it) }
+                                        context = context,
+                                        onSent = {
+                                            isSendingVerify = false
+                                            verifyCooldownSec = EmailCooldownTracker.remainingSeconds(cooldownKey, context = context)
+                                            onShowMessage("Verification email requested for $currentEmail (check inbox & spam).")
+                                        },
+                                        onError = { err ->
+                                            isSendingVerify = false
+                                            verifyCooldownSec = EmailCooldownTracker.remainingSeconds(cooldownKey, context = context)
+                                            verifyErrorMsg = err
+                                            onShowMessage(err)
+                                        },
+                                        onRateLimited = { sec ->
+                                            verifyCooldownSec = sec
+                                        }
                                     )
                                 },
                                 modifier = Modifier.weight(1f).testTag("admin_send_verify_email_button")
-                            ) { Text("Verify My Email") }
+                            ) {
+                                Text(
+                                    when {
+                                        isSendingVerify -> "Sending…"
+                                        verifyCooldownSec > 0 -> "Resend in ${EmailCooldownTracker.formatRemaining(verifyCooldownSec)}"
+                                        else -> "Verify My Email"
+                                    }
+                                )
+                            }
                         }
                         OutlinedButton(
                             onClick = {

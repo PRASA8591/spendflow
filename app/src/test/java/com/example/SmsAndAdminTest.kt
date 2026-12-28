@@ -296,6 +296,28 @@ class SmsAndAdminTest {
 
         // Different user key is unaffected
         assertEquals(0, EmailCooldownTracker.remainingSeconds("verify_userB", nowMs = startMs + 5_000L))
+
+        // Rate-limit backoff applies 300s (5 minutes)
+        EmailCooldownTracker.recordRateLimited("verify_userB", nowMs = startMs)
+        assertEquals(300, EmailCooldownTracker.remainingSeconds("verify_userB", nowMs = startMs))
+        assertEquals(240, EmailCooldownTracker.remainingSeconds("verify_userB", nowMs = startMs + 60_000L))
+        assertEquals(0, EmailCooldownTracker.remainingSeconds("verify_userB", nowMs = startMs + 300_000L))
+
+        // Formatted countdown strings
+        assertEquals("5m", EmailCooldownTracker.formatRemaining(300))
+        assertEquals("4m 15s", EmailCooldownTracker.formatRemaining(255))
+        assertEquals("45s", EmailCooldownTracker.formatRemaining(45))
+        assertEquals("0s", EmailCooldownTracker.formatRemaining(-3))
+
+        // In-flight duplicate lock prevents concurrent requests for the same user
+        assertTrue(EmailCooldownTracker.tryBeginRequest("verify_userA"))
+        assertTrue(EmailCooldownTracker.isInFlight("verify_userA"))
+        assertFalse(EmailCooldownTracker.tryBeginRequest("verify_userA"))
+        assertTrue(EmailCooldownTracker.tryBeginRequest("verify_userB"))
+        EmailCooldownTracker.finishRequest("verify_userA")
+        assertFalse(EmailCooldownTracker.isInFlight("verify_userA"))
+        assertTrue(EmailCooldownTracker.tryBeginRequest("verify_userA"))
+
         EmailCooldownTracker.resetForTest()
     }
 }

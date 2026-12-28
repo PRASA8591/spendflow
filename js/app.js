@@ -7,7 +7,10 @@ import { ACCOUNT_TYPES, APP_META, DEFAULT_ACCOUNT_ID, FREQUENCIES, NET_WORTH_CAT
 import {
   completeFirstLoginPasswordChange,
   createTransfer,
+  formatVerificationCooldown,
+  getVerificationCooldownRemaining,
   handleEmailVerificationActionCode,
+  isVerificationRequestInFlight,
   loginAsGuest,
   loginWithEmail,
   loginWithGoogle,
@@ -837,7 +840,7 @@ function renderAppShell() {
       el('button', { className: 'btn-icon mobile-only', 'aria-label': 'Open menu', text: '☰', onClick: () => { sidebarOpen = true; notify(); } }),
       el('h1', { className: 'topbar-title', text: ROUTE_TITLES[state.route] || 'Dashboard' })
     ]),
-    el('div', { className: 'flex items-center gap-2' }, [
+    el('div', { className: 'topbar-actions' }, [
       state.isSuperAdmin ? el('button', {
         type: 'button',
         className: 'pill pill-amber',
@@ -865,11 +868,11 @@ function renderAppShell() {
         type: 'button',
         className: 'topbar-signout-btn',
         'aria-label': 'Sign Out',
-        title: 'Sign Out of PrasaTek SpendFlow',
+        title: 'Sign Out',
         onClick: confirmAndSignOut
       }, [
         makeLogoutIcon(),
-        el('span', { text: 'Sign Out' })
+        el('span', { className: 'topbar-signout-label', text: 'Sign Out' })
       ])
     ])
   ]);
@@ -1003,6 +1006,30 @@ function render() {
     window.history.replaceState(null, '', `${window.location.pathname}#/profile`);
   }
 })();
+
+// Lightweight 1s DOM countdown updater for email verification buttons (avoids full re-renders)
+function updateVerifyButtonsCountdown() {
+  const buttons = document.querySelectorAll('[data-verify-btn]');
+  if (!buttons.length) return;
+  const inFlight = isVerificationRequestInFlight();
+  const rem = getVerificationCooldownRemaining();
+  const label = inFlight
+    ? 'Sending…'
+    : rem > 0
+      ? `Resend in ${formatVerificationCooldown(rem)}`
+      : 'Send Verification Email';
+  for (const btn of buttons) {
+    btn.disabled = inFlight || rem > 0;
+    if (btn.textContent !== label) btn.textContent = label;
+  }
+}
+
+setInterval(() => {
+  if (!state.user || state.emailVerified) return;
+  if (getVerificationCooldownRemaining() > 0 || document.querySelector('[data-verify-btn]:disabled')) {
+    updateVerifyButtonsCountdown();
+  }
+}, 1000);
 
 readRouteFromHash();
 subscribe(render);
