@@ -112,13 +112,15 @@ data class AdminClaimInfo(
     val expiresAtMillis: Long = 0L,
     val verifiedAtMillis: Long = 0L,
     val verified: Boolean = false,
-    val isVerifying: Boolean = false
+    val isVerifying: Boolean = false,
+    val emailVerified: Boolean = false
 )
 
 data class DirectoryUser(
     val uid: String = "",
     val displayName: String = "PrasaTek SpendFlow User",
     val email: String = "",
+    val emailVerified: Boolean? = null,
     val baseCurrency: String = DEFAULT_BASE_CURRENCY,
     val accountStatus: String = "active",
     val suspendedReason: String = "",
@@ -129,6 +131,17 @@ data class DirectoryUser(
     val syncHealth: String = "healthy",
     val createdAtMillis: Long = 0L,
     val lastSeenAtMillis: Long = 0L
+)
+
+data class AdminEmailDeliveryLog(
+    val id: String = "",
+    val type: String = "",
+    val recipientMasked: String = "",
+    val provider: String = "",
+    val accepted: Boolean = false,
+    val statusCode: Int? = null,
+    val errorSummary: String? = null,
+    val createdAtMillis: Long = 0L
 )
 
 data class SystemFeatureFlags(
@@ -232,7 +245,7 @@ class AdminRepository(
             userDocData = userDocData,
             userDocFound = userDocFound,
             userDocError = userDocError
-        )
+        ).copy(emailVerified = user.isEmailVerified)
     }
 
     suspend fun syncCurrentUserDirectory(
@@ -253,6 +266,7 @@ class AdminRepository(
             val update = mutableMapOf<String, Any>(
                 "displayName" to cleanName,
                 "baseCurrency" to cleanCurrency,
+                "emailVerified" to user.isEmailVerified,
                 "platform" to "android",
                 "appVersion" to BuildConfig.VERSION_NAME.take(24),
                 "syncHealth" to cleanHealth,
@@ -268,6 +282,7 @@ class AdminRepository(
                 "userId" to uid,
                 "displayName" to cleanName,
                 "baseCurrency" to cleanCurrency,
+                "emailVerified" to user.isEmailVerified,
                 "accountStatus" to "active",
                 "platform" to "android",
                 "appVersion" to BuildConfig.VERSION_NAME.take(24),
@@ -376,6 +391,32 @@ class AdminRepository(
                         action = d.getString("action").orEmpty(),
                         target = d.getString("target").orEmpty(),
                         summary = d.getString("summary").orEmpty(),
+                        createdAtMillis = d.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+                    )
+                }
+                trySend(logs)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeEmailDeliveryLogs(): Flow<List<AdminEmailDeliveryLog>> = callbackFlow {
+        val reg = db.collection("emailDeliveryLogs")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(40)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val logs = snap?.documents.orEmpty().map { d ->
+                    AdminEmailDeliveryLog(
+                        id = d.id,
+                        type = d.getString("type").orEmpty(),
+                        recipientMasked = d.getString("recipientMasked").orEmpty(),
+                        provider = d.getString("provider").orEmpty(),
+                        accepted = d.getBoolean("accepted") ?: false,
+                        statusCode = d.getLong("statusCode")?.toInt(),
+                        errorSummary = d.getString("errorSummary"),
                         createdAtMillis = d.getTimestamp("createdAt")?.toDate()?.time ?: 0L
                     )
                 }
@@ -556,6 +597,7 @@ class AdminRepository(
             uid = d.id,
             displayName = d.getString("displayName").orEmpty().ifBlank { "PrasaTek SpendFlow User" },
             email = d.getString("email").orEmpty(),
+            emailVerified = if (d.contains("emailVerified")) d.getBoolean("emailVerified") else null,
             baseCurrency = d.getString("baseCurrency") ?: DEFAULT_BASE_CURRENCY,
             accountStatus = d.getString("accountStatus") ?: "active",
             suspendedReason = d.getString("suspendedReason").orEmpty(),

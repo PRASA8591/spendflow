@@ -5,10 +5,12 @@
 import { ANDROID_BANK_SOURCES, APP_META, DEFAULT_PROFILE_ID, FIRESTORE_DATABASE_ID, FIREBASE_CONFIG, PROFILE_TYPES } from './config.js';
 import {
   deleteAllCloudUserData,
-  logoutUser,
+  getVerificationCooldownRemaining,
   refreshAuthClaims,
+  refreshEmailVerificationStatus,
   saveFinanceProfile,
   saveNotificationSettings,
+  sendVerificationEmailWithCooldown,
   updateUserProfile,
   upgradeGuestWithEmail,
   upgradeGuestWithGoogle
@@ -96,7 +98,7 @@ export function renderProfile(actions) {
         el('div', { className: 'flex gap-2 wrap' }, [
           el('button', {
             className: 'btn btn-outline btn-sm',
-            text: 'Re-verify Claim',
+            text: 'Re-verify Role',
             onClick: async () => {
               try {
                 const info = await refreshAuthClaims();
@@ -105,8 +107,7 @@ export function renderProfile(actions) {
                 else if (state.route === 'admin') actions.navigate('dashboard');
               } catch (err) { pushToast(err.message, 'error'); }
             }
-          }),
-          el('button', { className: 'btn btn-danger btn-sm', text: 'Sign Out', onClick: () => logoutUser() })
+          })
         ])
       ]),
       el('div', { className: 'form-grid mt-2' }, [
@@ -125,6 +126,52 @@ export function renderProfile(actions) {
         ])
       ])
     ]),
+    !isGuest && user?.email ? el('div', { className: 'card flex-col gap-3' }, [
+      el('div', { className: 'flex justify-between items-center wrap gap-2' }, [
+        el('div', {}, [
+          el('h2', { className: 'card-title', text: 'Email Verification Status' }),
+          el('div', { className: 'text-sm text-muted', text: user.email })
+        ]),
+        el('span', {
+          className: `pill ${state.emailVerified ? 'pill-emerald' : 'pill-amber'}`,
+          text: state.emailVerified ? 'Verified' : 'Unverified'
+        })
+      ]),
+      el('p', {
+        className: 'text-sm text-muted',
+        style: { margin: 0 },
+        text: state.emailVerified
+          ? 'Your email address is verified and ready for secure account recovery.'
+          : 'Request a verification link to confirm your email inbox (check spam/junk folder), then click Refresh Status.'
+      }),
+      el('div', { className: 'flex gap-2 wrap' }, [
+        !state.emailVerified ? el('button', {
+          className: 'btn btn-primary btn-sm',
+          text: getVerificationCooldownRemaining() > 0 ? `Resend in ${getVerificationCooldownRemaining()}s` : 'Send Verification Email',
+          disabled: getVerificationCooldownRemaining() > 0,
+          onClick: async () => {
+            try {
+              const res = await sendVerificationEmailWithCooldown();
+              pushToast(`Verification email requested for ${res.email}. Check inbox & spam.`);
+            } catch (err) {
+              pushToast(err.message, 'error');
+            }
+          }
+        }) : null,
+        el('button', {
+          className: 'btn btn-outline btn-sm',
+          text: 'Refresh Status',
+          onClick: async () => {
+            try {
+              const verified = await refreshEmailVerificationStatus();
+              pushToast(verified ? 'Email verified successfully!' : 'Email is still unverified. Click the link in your inbox first.', verified ? 'success' : 'warn');
+            } catch (err) {
+              pushToast(err.message, 'error');
+            }
+          }
+        })
+      ])
+    ]) : null,
     isGuest ? el('div', { className: 'card flex-col gap-3', style: { borderColor: 'var(--accent)' } }, [
       el('h2', { className: 'card-title', text: 'Upgrade Guest Account (Keep All Data)' }),
       el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: 'Link an email/password or Google account to keep all your financial records synchronized between Web and Android permanently.' }),

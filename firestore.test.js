@@ -859,3 +859,88 @@ test("Protected users/{uid} document grants superadmin metadata access and block
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
   await assertFails(docAdminDb.collection("users").doc(DOC_ADMIN_UID).update({ role: "user" }));
 });
+
+test("Email verification status, emailDeliveryLogs (admin read-only), and emailRateLimits (server-only)", async () => {
+  const adminUid = "super_admin_email_001";
+  const adminDb = testEnv
+    .authenticatedContext(adminUid, { admin: true, role: "superadmin", email: "admin@prasatek.lk" })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com" }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 4000);
+  const later = new Date(Date.now() - 1000);
+
+  // Seed server-written logs and rate limits
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("emailDeliveryLogs").doc("elog_1").set({
+      type: "verification",
+      recipientMasked: "al***@example.com",
+      status: "accepted",
+      provider: "resend",
+      createdAt: now,
+    });
+    await db.collection("emailRateLimits").doc(ALICE_UID).set({
+      lastSentAtMs: Date.now() - 5000,
+    });
+  });
+
+  // Owner can create & update emailVerified bool on their own userDirectory doc
+  await assertSucceeds(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Morgan",
+      email: "alice@example.com",
+      emailVerified: false,
+      baseCurrency: "LKR",
+      accountStatus: "active",
+      platform: "web",
+      appVersion: "2.6.0",
+      syncHealth: "healthy",
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      emailVerified: true,
+      updatedAt: later,
+    })
+  );
+  // Non-boolean emailVerified fails
+  await assertFails(
+    aliceDb.collection("userDirectory").doc(ALICE_UID).update({
+      emailVerified: "yes",
+      updatedAt: later,
+    })
+  );
+
+  // emailDeliveryLogs: admin can read/list, CANNOT create/update/delete
+  await assertSucceeds(adminDb.collection("emailDeliveryLogs").doc("elog_1").get());
+  await assertSucceeds(adminDb.collection("emailDeliveryLogs").get());
+  await assertFails(
+    adminDb.collection("emailDeliveryLogs").doc("elog_fake").set({
+      type: "verification",
+      status: "accepted",
+      createdAt: later,
+    })
+  );
+  await assertFails(
+    adminDb.collection("emailDeliveryLogs").doc("elog_1").update({ status: "tampered" })
+  );
+  await assertFails(adminDb.collection("emailDeliveryLogs").doc("elog_1").delete());
+
+  // Ordinary users and unauthenticated clients CANNOT read or write emailDeliveryLogs
+  await assertFails(aliceDb.collection("emailDeliveryLogs").doc("elog_1").get());
+  await assertFails(aliceDb.collection("emailDeliveryLogs").get());
+  await assertFails(unauthDb.collection("emailDeliveryLogs").doc("elog_1").get());
+
+  // emailRateLimits: strictly server-only (denied for everyone)
+  await assertFails(aliceDb.collection("emailRateLimits").doc(ALICE_UID).get());
+  await assertFails(aliceDb.collection("emailRateLimits").doc(ALICE_UID).set({ lastSentAtMs: 0 }));
+  await assertFails(adminDb.collection("emailRateLimits").doc(ALICE_UID).get());
+  await assertFails(adminDb.collection("emailRateLimits").doc(ALICE_UID).delete());
+  await assertFails(unauthDb.collection("emailRateLimits").doc(ALICE_UID).get());
+});
+

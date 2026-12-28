@@ -16,6 +16,8 @@ export const state = {
   isSuperAdmin: false,
   roleSource: 'none', // 'both' | 'custom_claim' | 'firestore_user_doc' | 'none'
   adminUserDoc: null,
+  emailVerified: false,
+  emailCooldownUntil: 0,
   claims: {},
   tokenMeta: null,
   directoryEntry: null,
@@ -57,9 +59,10 @@ export const state = {
   // Platform collections (readable by signed-in users; writable only by Super Admin)
   systemConfig: null,
   announcements: [],
-  // Super Admin-only collections (empty unless custom claim verified)
+  // Super Admin-only collections (empty unless authorization verified)
   adminUsers: [],
   auditLogs: [],
+  emailDeliveryLogs: [],
   // Local UI state
   toasts: [],
   modal: null
@@ -110,6 +113,8 @@ export function resetUserData() {
   state.isSuperAdmin = false;
   state.roleSource = 'none';
   state.adminUserDoc = null;
+  state.emailVerified = false;
+  state.emailCooldownUntil = 0;
   state.claims = {};
   state.tokenMeta = null;
   state.directoryEntry = null;
@@ -133,6 +138,7 @@ export function resetUserData() {
   state.announcements = [];
   state.adminUsers = [];
   state.auditLogs = [];
+  state.emailDeliveryLogs = [];
   state.adminTab = 'overview';
   state.adminUserSearch = '';
   state.adminUserPage = 0;

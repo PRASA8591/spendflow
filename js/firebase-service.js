@@ -18,6 +18,8 @@ import {
   updateProfile,
   updatePassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
+  applyActionCode,
   signOut,
   GoogleAuthProvider,
   signInWithPopup,
@@ -268,6 +270,7 @@ export function startAuthListener(onReady) {
 
     // Step 1: Firebase Auth succeeded — hold UI on role verification gate
     state.user = user;
+    state.emailVerified = Boolean(user.emailVerified);
     state.claimVerifying = true;
     state.claimVerified = false;
     state.authReady = true;
@@ -330,6 +333,13 @@ export async function registerWithEmail(displayName, email, password) {
   const name = cleanStr(displayName, 80) || 'PrasaTek SpendFlow User';
   await updateProfile(res.user, { displayName: name });
   await ensureProfileDoc(res.user, name);
+  try {
+    await sendEmailVerification(res.user);
+    state.emailCooldownUntil = Date.now() + 60_000;
+    pushToast(`Verification email sent to ${res.user.email}. Check inbox & spam.`);
+  } catch (err) {
+    pushToast(`Account created, but verification email could not be sent: ${err?.code || err?.message}`, 'warn');
+  }
   return res.user;
 }
 
@@ -355,6 +365,13 @@ export async function upgradeGuestWithEmail(email, password, displayName) {
     await updateProfile(res.user, { displayName: cleanStr(displayName, 80) });
   }
   await updateUserProfile({ displayName: displayName || res.user.displayName || 'PrasaTek SpendFlow User', email: email.trim() });
+  try {
+    await sendEmailVerification(res.user);
+    state.emailCooldownUntil = Date.now() + 60_000;
+    pushToast(`Verification email sent to ${res.user.email}. Check inbox & spam.`);
+  } catch (err) {
+    pushToast(`Account upgraded, but verification email failed: ${err?.code || err?.message}`, 'warn');
+  }
   return res.user;
 }
 
@@ -371,11 +388,92 @@ export async function sendPasswordReset(email) {
   await sendPasswordResetEmail(auth, email.trim());
 }
 
+export function getVerificationCooldownRemaining() {
+  const rem = Number(state.emailCooldownUntil || 0) - Date.now();
+  return rem > 0 ? Math.ceil(rem / 1000) : 0;
+}
+
+export async function sendVerificationEmailWithCooldown() {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  if (!user.email) throw new Error('This account does not have an email address.');
+  if (user.emailVerified) {
+    state.emailVerified = true;
+    notify();
+    throw new Error('Your email address is already verified.');
+  }
+  const wait = getVerificationCooldownRemaining();
+  if (wait > 0) {
+    throw new Error(`Please wait ${wait} seconds before requesting another verification email.`);
+  }
+  const actionCodeSettings = {
+    url: `${window.location.origin}${window.location.pathname}#/profile`,
+    handleCodeInApp: false
+  };
+  try {
+    await sendEmailVerification(user, actionCodeSettings);
+  } catch {
+    // Fallback without custom continue URL if origin is not yet allowlisted in Firebase Console
+    await sendEmailVerification(user);
+  }
+  state.emailCooldownUntil = Date.now() + 60_000;
+  try {
+    localStorage.setItem(`spendflow_verify_cd_${user.uid}`, String(state.emailCooldownUntil));
+  } catch {}
+  notify();
+  return { email: user.email, cooldownSeconds: 60 };
+}
+
+export async function refreshEmailVerificationStatus() {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  await user.reload();
+  try {
+    await user.getIdToken(true);
+  } catch {}
+  const verified = Boolean(auth.currentUser?.emailVerified);
+  state.emailVerified = verified;
+  if (state.claims) {
+    state.claims = { ...state.claims, emailVerified: verified };
+  }
+  try {
+    await syncUserDirectoryEntry(auth.currentUser || user);
+  } catch {}
+  notify();
+  return verified;
+}
+
+export async function handleEmailVerificationActionCode(oobCode) {
+  if (!oobCode || typeof oobCode !== 'string') {
+    throw new Error('Missing verification code.');
+  }
+  try {
+    await applyActionCode(auth, oobCode);
+    if (auth.currentUser) {
+      await refreshEmailVerificationStatus();
+    }
+    return { ok: true, message: 'Email verified successfully!' };
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'auth/expired-action-code') {
+      throw new Error('This verification link has expired. Please request a new verification email.');
+    }
+    if (code === 'auth/invalid-action-code') {
+      throw new Error('This verification link is invalid or has already been used.');
+    }
+    throw new Error(err?.message || 'Unable to verify email link.');
+  }
+}
+
 export async function logoutUser() {
   detachListeners();
   await signOut(auth);
   resetUserData();
   state.user = null;
+  state.route = 'dashboard';
+  if (window.location.hash) {
+    window.history.replaceState(null, '', window.location.pathname);
+  }
   notify();
 }
 
@@ -422,6 +520,7 @@ async function syncUserDirectoryEntry(user) {
     const upd = {
       displayName,
       baseCurrency,
+      emailVerified: Boolean(user.emailVerified),
       platform: 'web',
       appVersion: cleanStr(APP_META.version, 24) || '2.6.0',
       syncHealth: state.syncStatus === 'error' ? 'degraded' : 'healthy',
@@ -437,6 +536,7 @@ async function syncUserDirectoryEntry(user) {
       userId: user.uid,
       displayName,
       baseCurrency,
+      emailVerified: Boolean(user.emailVerified),
       accountStatus: 'active',
       platform: 'web',
       appVersion: cleanStr(APP_META.version, 24) || '2.6.0',
@@ -589,6 +689,17 @@ function attachAdminListeners() {
       notify();
     }, (err) => {
       console.warn('Admin auditLogs listener error:', err?.code || err?.message);
+    })
+  );
+
+  adminUnsubscribers.push(
+    onSnapshot(collection(db, 'emailDeliveryLogs'), (snap) => {
+      state.emailDeliveryLogs = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => Number(b.createdAt?.toMillis?.() || 0) - Number(a.createdAt?.toMillis?.() || 0));
+      notify();
+    }, (err) => {
+      console.warn('Admin emailDeliveryLogs listener error:', err?.code || err?.message);
     })
   );
 }

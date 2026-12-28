@@ -67,9 +67,13 @@ import com.example.data.model.SupportedCurrency
 import com.example.data.remote.AdminAnnouncement
 import com.example.data.remote.AdminAuditLog
 import com.example.data.remote.AdminClaimInfo
+import com.example.data.remote.AdminEmailDeliveryLog
 import com.example.data.remote.DirectoryUser
 import com.example.data.remote.SystemConfigData
 import com.example.data.remote.SystemFeatureFlags
+import com.example.ui.auth.refreshEmailVerificationStatus
+import com.example.ui.auth.resendVerificationEmail
+import androidx.compose.runtime.rememberCoroutineScope
 
 private const val USERS_PER_PAGE = 10
 
@@ -83,8 +87,10 @@ fun AdminPanelScreen(
     systemConfig: SystemConfigData,
     announcements: List<AdminAnnouncement>,
     auditLogs: List<AdminAuditLog>,
+    emailDeliveryLogs: List<AdminEmailDeliveryLog> = emptyList(),
     onBack: () -> Unit,
     onRefreshClaims: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
     onUpdateUserStatus: (DirectoryUser, String, String) -> Unit,
     onUpdateUserNote: (DirectoryUser, String) -> Unit,
     onSendPasswordReset: (String) -> Unit,
@@ -234,7 +240,9 @@ fun AdminPanelScreen(
                     currentEmail = currentEmail,
                     claimInfo = claimInfo,
                     users = users,
-                    onRefreshClaims = onRefreshClaims
+                    emailDeliveryLogs = emailDeliveryLogs,
+                    onRefreshClaims = onRefreshClaims,
+                    onShowMessage = onShowMessage
                 )
                 4 -> AdminSystemTab(
                     systemConfig = systemConfig,
@@ -261,6 +269,8 @@ private fun AdminOverviewTab(
     val activeUsers = users.count { it.accountStatus != "suspended" }
     val suspendedUsers = users.count { it.accountStatus == "suspended" }
     val unhealthySync = users.count { it.syncHealth != "healthy" && it.syncHealth.isNotBlank() }
+    val sevenDaysAgo = remember { System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L }
+    val newRegs7d = users.count { it.createdAtMillis >= sevenDaysAgo }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -291,8 +301,14 @@ private fun AdminOverviewTab(
         }
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdminKpiCard("New (7 Days)", "$newRegs7d", "Registrations", Modifier.weight(1f))
                 AdminKpiCard("Sync Issues", "$unhealthySync", if (unhealthySync > 0) "Check clients" else "Healthy", Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AdminKpiCard("Audit Logs", "${auditLogs.size}", "Immutable", Modifier.weight(1f))
+                AdminKpiCard("Announcements", "${announcements.count { it.active }}", "${announcements.size} total", Modifier.weight(1f))
             }
         }
 
@@ -333,6 +349,7 @@ private fun AdminUsersTab(
     var noteTarget by remember { mutableStateOf<DirectoryUser?>(null) }
     var noteDraft by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<DirectoryUser?>(null) }
+    var resetTarget by remember { mutableStateOf<DirectoryUser?>(null) }
 
     val filtered = remember(users, search) {
         val q = search.trim().lowercase()
@@ -402,6 +419,11 @@ private fun AdminUsersTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
+                        text = "Email Verification: ${when (user.emailVerified) { true -> "Verified"; false -> "Unverified"; null -> "Unknown" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (user.emailVerified == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
                         text = "Created: ${if (user.createdAtMillis > 0) DateFormatters.formatDateTimeShort(user.createdAtMillis) else "—"} • Last seen: ${if (user.lastSeenAtMillis > 0) DateFormatters.formatDateTimeShort(user.lastSeenAtMillis) else "—"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -424,7 +446,7 @@ private fun AdminUsersTab(
 
                         if (user.email.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { onSendPasswordReset(user.email) },
+                                onClick = { resetTarget = user },
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Rounded.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -549,6 +571,23 @@ private fun AdminUsersTab(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
         )
     }
+
+    resetTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { resetTarget = null },
+            title = { Text("Send Password Reset Email?") },
+            text = { Text("Send password reset instructions to ${target.email}? This action will be recorded in the audit log.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSendPasswordReset(target.email)
+                        resetTarget = null
+                    }
+                ) { Text("Send Reset") }
+            },
+            dismissButton = { TextButton(onClick = { resetTarget = null }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
@@ -618,10 +657,14 @@ private fun AdminSecurityTab(
     currentEmail: String,
     claimInfo: AdminClaimInfo,
     users: List<DirectoryUser>,
-    onRefreshClaims: () -> Unit
+    emailDeliveryLogs: List<AdminEmailDeliveryLog>,
+    onRefreshClaims: () -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     val mustChangeCount = users.count { it.mustChangePassword }
     val suspendedCount = users.count { it.accountStatus == "suspended" }
+    val unverifiedCount = users.count { it.emailVerified == false }
     val syncIssueCount = users.count { it.syncHealth != "healthy" && it.syncHealth.isNotBlank() }
     val sourceLabel = when (claimInfo.authorizationSource) {
         "both" -> "Custom Claim + users/{uid}"
@@ -650,6 +693,7 @@ private fun AdminSecurityTab(
                     }
                     AdminMetaRow("Authenticated UID", currentUid.take(20))
                     AdminMetaRow("Email", currentEmail.ifBlank { "—" })
+                    AdminMetaRow("Email Verified", if (claimInfo.emailVerified) "Verified" else "Unverified")
                     AdminMetaRow("Authorization Source", sourceLabel)
                     AdminMetaRow("Effective Role", claimInfo.role)
                     AdminMetaRow("JWT Custom Claim", if (claimInfo.claimAdmin) "Verified" else "Not set")
@@ -663,6 +707,29 @@ private fun AdminSecurityTab(
                     AdminMetaRow("mustChangePassword", claimInfo.mustChangePassword.toString())
                     AdminMetaRow("Provider", claimInfo.signInProvider.ifBlank { "—" })
                     AdminMetaRow("Token Expires", if (claimInfo.expiresAtMillis > 0) DateFormatters.formatDateTimeShort(claimInfo.expiresAtMillis) else "—")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!claimInfo.emailVerified && currentEmail.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    resendVerificationEmail(
+                                        scope = scope,
+                                        onSent = { onShowMessage("Verification email requested for $currentEmail (check inbox & spam).") },
+                                        onError = { onShowMessage(it) }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).testTag("admin_send_verify_email_button")
+                            ) { Text("Verify My Email") }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                refreshEmailVerificationStatus(scope) { _, msg ->
+                                    onRefreshClaims()
+                                    onShowMessage(msg)
+                                }
+                            },
+                            modifier = Modifier.weight(1f).testTag("admin_refresh_email_status_button")
+                        ) { Text("Refresh Email") }
+                    }
                     Text(
                         "Note: Firebase Auth Custom Claims (preferred server-side mechanism) and Firestore users/{uid} fields are separate. Clients can never modify admin/role fields.",
                         style = MaterialTheme.typography.labelSmall,
@@ -684,9 +751,32 @@ private fun AdminSecurityTab(
                         Text("Security & Activity Indicators", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     AdminMetaRow("Suspended Accounts", "$suspendedCount")
+                    AdminMetaRow("Unverified Email Accounts", "$unverifiedCount")
                     AdminMetaRow("Pending Password Changes", "$mustChangeCount")
                     AdminMetaRow("Degraded Sync Clients", "$syncIssueCount")
                     AdminMetaRow("Private User Data Access", "Blocked by rules")
+                }
+            }
+        }
+
+        item {
+            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Email Delivery Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (emailDeliveryLogs.isEmpty()) {
+                        Text(
+                            "No backend email delivery records yet. Standard client Firebase Auth emails do not write here; configure RESEND_API_KEY and EMAIL_FROM on Cloud Functions for branded server-side delivery logs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        emailDeliveryLogs.take(10).forEach { log ->
+                            AdminMetaRow(
+                                label = "${log.type} (${log.recipientMasked})",
+                                value = if (log.accepted) "ACCEPTED (${log.provider})" else "FAILED: ${log.errorSummary?.take(36) ?: log.provider}"
+                            )
+                        }
+                    }
                 }
             }
         }

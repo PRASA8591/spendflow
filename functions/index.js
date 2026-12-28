@@ -166,7 +166,181 @@ exports.revokeUserSessions = onCall(async (request) => {
 });
 
 /**
- * Generates a one-time password reset link for secure delivery to the target user.
+ * Safe HTML escaper to prevent markup injection inside branded email templates.
+ */
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function maskEmail(email) {
+  const clean = cleanString(email, 160);
+  const at = clean.indexOf('@');
+  if (at <= 0) return 'unknown';
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+}
+
+function getEmailProviderConfig() {
+  const resendApiKey = process.env.RESEND_API_KEY || '';
+  const fromEmail = cleanString(process.env.EMAIL_FROM, 160);
+  const fromName = cleanString(process.env.EMAIL_FROM_NAME, 80) || 'PrasaTek SpendFlow';
+  const appBaseUrl = cleanString(process.env.APP_BASE_URL, 240);
+  const resendConfigured = Boolean(resendApiKey && fromEmail);
+  return {
+    provider: resendConfigured ? 'resend' : 'not_configured',
+    resendConfigured,
+    fromEmail: fromEmail || null,
+    fromName,
+    appBaseUrl: appBaseUrl || null
+  };
+}
+
+function buildBrandedEmailHtml({ heading, bodyText, actionLabel, actionUrl, footerNote }) {
+  const safeHeading = escapeHtml(heading);
+  const safeBody = escapeHtml(bodyText).replace(/\n/g, '<br/>');
+  const safeFooter = escapeHtml(
+    footerNote || 'If you did not request this email, you can safely ignore it.'
+  );
+  const ctaBlock =
+    actionUrl && actionLabel
+      ? `<p style="margin:24px 0;"><a href="${escapeHtml(actionUrl)}" style="display:inline-block;padding:12px 24px;background:#047857;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;">${escapeHtml(actionLabel)}</a></p>`
+      : '';
+  return `<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#F3F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0F172A;">
+  <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #DCE7E2;border-radius:16px;overflow:hidden;">
+    <div style="background:#064E3B;padding:20px 24px;color:#ECFDF5;">
+      <div style="font-size:18px;font-weight:800;letter-spacing:-0.01em;">PrasaTek SpendFlow</div>
+      <div style="font-size:12px;color:#A7F3D0;margin-top:2px;">Personal Finance &amp; Multi-Currency Management</div>
+    </div>
+    <div style="padding:24px;">
+      <h1 style="margin:0 0 12px;font-size:20px;color:#064E3B;">${safeHeading}</h1>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">${safeBody}</p>
+      ${ctaBlock}
+      <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;">${safeFooter}</p>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+async function logEmailDelivery({ type, recipient, accepted, provider, statusCode, messageId, errorSummary, actorUid }) {
+  try {
+    await getDb().collection('emailDeliveryLogs').add({
+      type: cleanString(type, 48),
+      recipientMasked: maskEmail(recipient),
+      provider: cleanString(provider, 32),
+      accepted: Boolean(accepted),
+      statusCode: Number.isFinite(statusCode) ? Number(statusCode) : null,
+      messageId: messageId ? cleanString(messageId, 120) : null,
+      errorSummary: errorSummary ? cleanString(errorSummary, 240) : null,
+      actorUid: actorUid ? cleanString(actorUid, 128) : null,
+      createdAt: FieldValue.serverTimestamp()
+    });
+  } catch {
+    // Never fail the caller solely because diagnostics logging encountered a transient error
+  }
+}
+
+async function sendEmailViaProvider({ to, subject, html, text, type, actorUid }) {
+  const cfg = getEmailProviderConfig();
+  if (!cfg.resendConfigured) {
+    await logEmailDelivery({
+      type,
+      recipient: to,
+      accepted: false,
+      provider: 'not_configured',
+      statusCode: null,
+      errorSummary: 'Missing RESEND_API_KEY or EMAIL_FROM server environment variable.',
+      actorUid
+    });
+    return {
+      accepted: false,
+      provider: 'not_configured',
+      reason: 'Custom email provider environment variables (RESEND_API_KEY, EMAIL_FROM) are not configured on Cloud Functions.'
+    };
+  }
+
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: `${cfg.fromName} <${cfg.fromEmail}>`,
+        to: [to],
+        subject: cleanString(subject, 160),
+        html,
+        text
+      })
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok && payload?.id) {
+      await logEmailDelivery({
+        type,
+        recipient: to,
+        accepted: true,
+        provider: 'resend',
+        statusCode: response.status,
+        messageId: payload.id,
+        errorSummary: null,
+        actorUid
+      });
+      return { accepted: true, provider: 'resend', messageId: payload.id };
+    }
+    const errMsg = cleanString(payload?.message || payload?.error || `HTTP ${response.status}`, 240);
+    await logEmailDelivery({
+      type,
+      recipient: to,
+      accepted: false,
+      provider: 'resend',
+      statusCode: response.status,
+      errorSummary: errMsg,
+      actorUid
+    });
+    return { accepted: false, provider: 'resend', statusCode: response.status, reason: errMsg };
+  } catch (err) {
+    const errMsg = cleanString(err?.message || 'Email provider network failure', 240);
+    await logEmailDelivery({
+      type,
+      recipient: to,
+      accepted: false,
+      provider: 'resend',
+      statusCode: null,
+      errorSummary: errMsg,
+      actorUid
+    });
+    return { accepted: false, provider: 'resend', reason: errMsg };
+  }
+}
+
+async function enforceEmailCooldown(key, cooldownMs = 60_000) {
+  const ref = getDb().collection('emailRateLimits').doc(cleanString(key, 128));
+  const now = Date.now();
+  const snap = await ref.get();
+  const lastSentAt = snap.exists ? Number(snap.data()?.lastSentAtMs || 0) : 0;
+  const remainingMs = lastSentAt + cooldownMs - now;
+  if (remainingMs > 0) {
+    const waitSec = Math.ceil(remainingMs / 1000);
+    throw new HttpsError(
+      'resource-exhausted',
+      `Please wait ${waitSec} seconds before requesting another email.`
+    );
+  }
+  await ref.set({ lastSentAtMs: now, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+}
+
+/**
+ * Generates a password reset link and sends a branded email when a server email provider is configured.
+ * Never claims email delivery succeeded unless the provider returned an accepted response.
  */
 exports.generatePasswordReset = onCall(async (request) => {
   const actor = await assertAdmin(request);
@@ -174,9 +348,240 @@ exports.generatePasswordReset = onCall(async (request) => {
   if (!email || !email.includes('@')) {
     throw new HttpsError('invalid-argument', 'A valid user email is required.');
   }
-  const resetLink = await getAuth().generatePasswordResetLink(email);
-  await appendAuditLog(actor, 'PASSWORD_RESET_LINK', email, 'Generated password reset instructions link');
-  return { ok: true, email, resetLink };
+  const cfg = getEmailProviderConfig();
+  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl } : undefined;
+  const resetLink = await getAuth().generatePasswordResetLink(email, actionSettings);
+  const delivery = await sendEmailViaProvider({
+    to: email,
+    subject: 'Reset your PrasaTek SpendFlow password',
+    html: buildBrandedEmailHtml({
+      heading: 'Password Reset Request',
+      bodyText:
+        'An administrator initiated a password reset for your PrasaTek SpendFlow account.\nClick the button below to set a new password securely. This link expires automatically.',
+      actionLabel: 'Reset Password',
+      actionUrl: resetLink,
+      footerNote:
+        'If you did not request this reset, contact info@prasatek.lk immediately and do not share this link.'
+    }),
+    text: `Reset your PrasaTek SpendFlow password using this secure link: ${resetLink}`,
+    type: 'admin_password_reset',
+    actorUid: actor.uid
+  });
+  await appendAuditLog(
+    actor,
+    'PASSWORD_RESET_EMAIL',
+    email,
+    `Password reset initiated (emailAccepted=${delivery.accepted}, provider=${delivery.provider})`
+  );
+  return {
+    ok: true,
+    email,
+    emailAccepted: delivery.accepted,
+    provider: delivery.provider,
+    reason: delivery.accepted ? null : delivery.reason
+  };
+});
+
+/**
+ * Admin-only: sends a verification email to a target user (including admin@prasatek.lk)
+ * and reports honestly whether the email provider accepted the send request.
+ */
+exports.sendVerificationEmailAdmin = onCall(async (request) => {
+  const actor = await assertAdmin(request);
+  const targetEmail = cleanString(request.data?.email, 160).toLowerCase();
+  if (!targetEmail || !targetEmail.includes('@')) {
+    throw new HttpsError('invalid-argument', 'A valid email address is required.');
+  }
+  await enforceEmailCooldown(`admin_verify_${targetEmail.replace(/[^a-z0-9]/g, '_')}`, 60_000);
+
+  const auth = getAuth();
+  const userRecord = await auth.getUserByEmail(targetEmail);
+  if (userRecord.emailVerified) {
+    return { ok: true, alreadyVerified: true, emailAccepted: false, email: targetEmail };
+  }
+
+  const cfg = getEmailProviderConfig();
+  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl } : undefined;
+  const verifyLink = await auth.generateEmailVerificationLink(targetEmail, actionSettings);
+  const delivery = await sendEmailViaProvider({
+    to: targetEmail,
+    subject: 'Verify your PrasaTek SpendFlow email address',
+    html: buildBrandedEmailHtml({
+      heading: 'Verify Your Email Address',
+      bodyText:
+        'Please confirm your email address to protect your PrasaTek SpendFlow account and enable reliable recovery.',
+      actionLabel: 'Verify Email Address',
+      actionUrl: verifyLink,
+      footerNote:
+        'This verification link expires automatically. If you did not expect this email, you may ignore it.'
+    }),
+    text: `Verify your PrasaTek SpendFlow email address using this secure link: ${verifyLink}`,
+    type: 'admin_verification_email',
+    actorUid: actor.uid
+  });
+  await appendAuditLog(
+    actor,
+    'EMAIL_VERIFICATION_SENT',
+    userRecord.uid,
+    `Verification email requested for ${maskEmail(targetEmail)} (accepted=${delivery.accepted}, provider=${delivery.provider})`
+  );
+  return {
+    ok: true,
+    alreadyVerified: false,
+    email: targetEmail,
+    emailAccepted: delivery.accepted,
+    provider: delivery.provider,
+    reason: delivery.accepted ? null : delivery.reason
+  };
+});
+
+/**
+ * Authenticated user: requests a branded verification email when a server email provider is configured,
+ * enforcing a 60-second cooldown per UID. Tells client explicitly to use Firebase Auth client email
+ * if the custom backend provider is not configured.
+ */
+exports.requestBrandedVerificationEmail = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+  const uid = request.auth.uid;
+  const userRecord = await getAuth().getUser(uid);
+  if (!userRecord.email) {
+    throw new HttpsError('failed-precondition', 'This account does not have an email address.');
+  }
+  if (userRecord.emailVerified) {
+    return { ok: true, alreadyVerified: true, deliveryMode: 'none' };
+  }
+  await enforceEmailCooldown(`user_verify_${uid}`, 60_000);
+
+  const cfg = getEmailProviderConfig();
+  if (!cfg.resendConfigured) {
+    return {
+      ok: true,
+      alreadyVerified: false,
+      emailAccepted: false,
+      deliveryMode: 'use_firebase_client',
+      cooldownSeconds: 60
+    };
+  }
+
+  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl } : undefined;
+  const verifyLink = await getAuth().generateEmailVerificationLink(userRecord.email, actionSettings);
+  const delivery = await sendEmailViaProvider({
+    to: userRecord.email,
+    subject: 'Verify your PrasaTek SpendFlow email address',
+    html: buildBrandedEmailHtml({
+      heading: 'Confirm Your Email Address',
+      bodyText:
+        'Thank you for using PrasaTek SpendFlow. Click below to verify your email address and unlock full recovery protection.',
+      actionLabel: 'Verify Email Address',
+      actionUrl: verifyLink
+    }),
+    text: `Verify your PrasaTek SpendFlow email address: ${verifyLink}`,
+    type: 'user_verification_email',
+    actorUid: uid
+  });
+  return {
+    ok: delivery.accepted,
+    alreadyVerified: false,
+    emailAccepted: delivery.accepted,
+    deliveryMode: delivery.accepted ? 'custom_provider' : 'use_firebase_client',
+    provider: delivery.provider,
+    cooldownSeconds: 60,
+    reason: delivery.accepted ? null : delivery.reason
+  };
+});
+
+/**
+ * Admin-only: sends a harmless diagnostic test email to the authenticated admin's address.
+ */
+exports.sendTestDiagnosticEmail = onCall(async (request) => {
+  const actor = await assertAdmin(request);
+  const targetEmail = cleanString(actor.token?.email, 160).toLowerCase();
+  if (!targetEmail || !targetEmail.includes('@')) {
+    throw new HttpsError('failed-precondition', 'Administrator account has no email address.');
+  }
+  await enforceEmailCooldown(`diag_test_${actor.uid}`, 60_000);
+
+  const delivery = await sendEmailViaProvider({
+    to: targetEmail,
+    subject: 'PrasaTek SpendFlow — Email System Diagnostic Test',
+    html: buildBrandedEmailHtml({
+      heading: 'Email Delivery Check',
+      bodyText:
+        'This diagnostic message confirms that your PrasaTek SpendFlow backend email provider accepted the send request.',
+      footerNote: 'Sent from the PrasaTek SpendFlow Admin Panel diagnostic tool.'
+    }),
+    text: 'PrasaTek SpendFlow email diagnostic test accepted.',
+    type: 'diagnostic_test',
+    actorUid: actor.uid
+  });
+  await appendAuditLog(
+    actor,
+    'EMAIL_DIAGNOSTIC_TEST',
+    actor.uid,
+    `Diagnostic test email (accepted=${delivery.accepted}, provider=${delivery.provider})`
+  );
+  return {
+    ok: delivery.accepted,
+    emailAccepted: delivery.accepted,
+    provider: delivery.provider,
+    reason: delivery.accepted ? null : delivery.reason
+  };
+});
+
+/**
+ * Admin-only: inspects server email provider configuration and recent safe delivery logs.
+ */
+exports.getEmailSystemDiagnostics = onCall(async (request) => {
+  await assertAdmin(request);
+  const cfg = getEmailProviderConfig();
+  const logsSnap = await getDb()
+    .collection('emailDeliveryLogs')
+    .orderBy('createdAt', 'desc')
+    .limit(20)
+    .get();
+  const logs = logsSnap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      type: data.type || 'unknown',
+      recipientMasked: data.recipientMasked || 'unknown',
+      provider: data.provider || 'unknown',
+      accepted: Boolean(data.accepted),
+      statusCode: data.statusCode ?? null,
+      errorSummary: data.errorSummary || null,
+      createdAtMs: data.createdAt?.toMillis?.() || 0
+    };
+  });
+  return {
+    provider: cfg.provider,
+    customProviderConfigured: cfg.resendConfigured,
+    fromEmailMasked: cfg.fromEmail ? maskEmail(cfg.fromEmail) : null,
+    fromName: cfg.fromName,
+    appBaseUrlConfigured: Boolean(cfg.appBaseUrl),
+    firebaseDefaultAuthEmailAvailable: true,
+    recentLogs: logs
+  };
+});
+
+/**
+ * Synchronizes authoritative Firebase Auth emailVerified flag to userDirectory/{uid}.
+ */
+exports.syncEmailVerificationStatus = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+  const uid = request.auth.uid;
+  const userRecord = await getAuth().getUser(uid);
+  await getDb().collection('userDirectory').doc(uid).set(
+    {
+      emailVerified: Boolean(userRecord.emailVerified),
+      updatedAt: FieldValue.serverTimestamp()
+    },
+    { merge: true }
+  );
+  return { ok: true, emailVerified: Boolean(userRecord.emailVerified) };
 });
 
 /**
@@ -220,12 +625,16 @@ exports.getAdminDashboardStats = onCall(async (request) => {
     db.collection('auditLogs').get()
   ]);
   const users = dirSnap.docs.map((d) => d.data());
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   return {
     totalUsers: users.length,
     activeUsers: users.filter((u) => u.accountStatus !== 'suspended').length,
     suspendedUsers: users.filter((u) => u.accountStatus === 'suspended').length,
+    newRegistrations7d: users.filter((u) => (u.createdAt?.toMillis?.() || 0) >= sevenDaysAgo).length,
+    unverifiedUsers: users.filter((u) => u.emailVerified === false).length,
     mustChangePasswordCount: users.filter((u) => u.mustChangePassword === true).length,
     totalAnnouncements: annSnap.size,
     totalAuditLogs: auditSnap.size
   };
 });
+

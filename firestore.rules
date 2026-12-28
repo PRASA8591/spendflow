@@ -370,6 +370,7 @@ service cloud.firestore {
              (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 240)) &&
              (!('roleNote' in data) || (data.roleNote is string && data.roleNote.size() <= 60)) &&
              (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+             (!('emailVerified' in data) || data.emailVerified is bool) &&
              (!('platform' in data) || (data.platform is string && data.platform.size() <= 20)) &&
              (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 24)) &&
              (!('syncHealth' in data) || (data.syncHealth is string && data.syncHealth.size() <= 40)) &&
@@ -425,7 +426,7 @@ service cloud.firestore {
       allow create: if isOwner(targetUserId) &&
                        isValidId(targetUserId) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'baseCurrency', 'accountStatus', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'baseCurrency', 'accountStatus', 'platform', 'appVersion', 'syncHealth', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'emailVerified', 'baseCurrency', 'accountStatus', 'platform', 'appVersion', 'syncHealth', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
                        incoming().accountStatus == 'active' &&
                        isValidUserDirectoryEntry(incoming(), targetUserId);
       allow update: if isValidId(targetUserId) &&
@@ -436,7 +437,7 @@ service cloud.firestore {
                          (isOwner(targetUserId) &&
                           incoming().accountStatus == existing().accountStatus &&
                           (!('mustChangePassword' in incoming()) || incoming().mustChangePassword == false || incoming().mustChangePassword == existing().get('mustChangePassword', false)) &&
-                          hasValidUpdateDiff(['displayName', 'email', 'baseCurrency', 'platform', 'appVersion', 'syncHealth', 'mustChangePassword', 'lastSeenAt', 'updatedAt'])) ||
+                          hasValidUpdateDiff(['displayName', 'email', 'emailVerified', 'baseCurrency', 'platform', 'appVersion', 'syncHealth', 'mustChangePassword', 'lastSeenAt', 'updatedAt'])) ||
                          (isSuperAdmin() &&
                           hasValidUpdateDiff(['accountStatus', 'suspendedReason', 'roleNote', 'mustChangePassword', 'updatedAt']))
                        );
@@ -486,6 +487,17 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['actorUid', 'actorEmail', 'action', 'target', 'summary', 'createdAt']) &&
                        isValidAuditLog(incoming());
       allow update, delete: if false;
+    }
+
+    // Server-written email delivery diagnostics (Super Admin read-only; zero client writes)
+    match /emailDeliveryLogs/{logId} {
+      allow list, get: if isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Server-only email resend rate limiting records
+    match /emailRateLimits/{uid} {
+      allow read, write: if false;
     }
 
     // --- USER-SCOPED COLLECTIONS ---

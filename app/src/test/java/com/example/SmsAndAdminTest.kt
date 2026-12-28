@@ -5,6 +5,7 @@ import com.example.data.model.TransactionType
 import com.example.data.remote.AdminClaimEvaluator
 import com.example.notifications.reader.ConfidenceLevel
 import com.example.notifications.reader.SmsSenderMatcher
+import com.example.ui.auth.EmailCooldownTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -278,5 +279,25 @@ class SmsAndAdminTest {
         assertFalse(emailOnly.isAdmin)
         assertEquals("none", emailOnly.authorizationSource)
     }
+
+    @Test
+    fun emailCooldownTracker_enforces60SecondWindowAndKeyIsolation() {
+        EmailCooldownTracker.resetForTest()
+        val startMs = 1_735_300_000_000L
+
+        assertEquals(0, EmailCooldownTracker.remainingSeconds("verify_userA", nowMs = startMs))
+
+        EmailCooldownTracker.recordSent("verify_userA", nowMs = startMs)
+        assertEquals(60, EmailCooldownTracker.remainingSeconds("verify_userA", nowMs = startMs))
+        assertEquals(45, EmailCooldownTracker.remainingSeconds("verify_userA", nowMs = startMs + 15_000L))
+        assertEquals(1, EmailCooldownTracker.remainingSeconds("verify_userA", nowMs = startMs + 59_500L))
+        assertEquals(0, EmailCooldownTracker.remainingSeconds("verify_userA", nowMs = startMs + 60_000L))
+        assertEquals(0, EmailCooldownTracker.remainingSeconds("verify_userA", nowMs = startMs + 90_000L))
+
+        // Different user key is unaffected
+        assertEquals(0, EmailCooldownTracker.remainingSeconds("verify_userB", nowMs = startMs + 5_000L))
+        EmailCooldownTracker.resetForTest()
+    }
 }
+
 

@@ -258,6 +258,7 @@ private fun AuthenticatedSpendWiseApp(
     val announcements by viewModel.announcements.collectAsStateWithLifecycle()
     val adminUsers by viewModel.adminUsers.collectAsStateWithLifecycle()
     val adminAuditLogs by viewModel.adminAuditLogs.collectAsStateWithLifecycle()
+    val emailDeliveryLogs by viewModel.emailDeliveryLogs.collectAsStateWithLifecycle()
 
     LaunchedEffect(currentUserId) {
         viewModel.initializeAdminSession()
@@ -957,8 +958,10 @@ private fun AuthenticatedSpendWiseApp(
                             systemConfig = systemConfig,
                             announcements = announcements,
                             auditLogs = adminAuditLogs,
+                            emailDeliveryLogs = emailDeliveryLogs,
                             onBack = { navController.popBackStack() },
                             onRefreshClaims = viewModel::refreshAdminClaims,
+                            onShowMessage = viewModel::emitEvent,
                             onUpdateUserStatus = viewModel::updateAdminUserStatus,
                             onUpdateUserNote = viewModel::updateAdminUserNote,
                             onSendPasswordReset = viewModel::sendAdminPasswordReset,

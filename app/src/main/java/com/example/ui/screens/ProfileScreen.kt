@@ -86,6 +86,7 @@ import com.example.data.model.ThemeMode
 import com.example.data.remote.SyncState
 import com.example.ui.auth.linkGuestWithEmail
 import com.example.ui.auth.linkGuestWithGoogle
+import com.example.ui.auth.refreshEmailVerificationStatus
 import com.example.ui.auth.resendVerificationEmail
 import com.google.firebase.Firebase
 import com.google.firebase.auth.EmailAuthProvider
@@ -211,7 +212,7 @@ fun ProfileScreen(
                             text = when {
                                 isGuest -> "Guest Mode Session • Local + Temporary UID"
                                 !profile?.email.isNullOrBlank() -> profile.email
-                                !authUser?.email.isNullOrBlank() -> authUser?.email ?: "Authenticated User"
+                                !authUser?.email.isNullOrBlank() -> authUser.email ?: "Authenticated User"
                                 else -> "Signed in with Google"
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -416,7 +417,7 @@ fun ProfileScreen(
                             )
                         }
                         Text(
-                            text = "Confirm your email inbox link for stronger recovery protection.",
+                            text = "Your email (${authUser?.email.orEmpty()}) is not verified yet. Send a verification link, check your inbox/spam folder, then tap Refresh Status.",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -424,22 +425,24 @@ fun ProfileScreen(
                                 onClick = {
                                     resendVerificationEmail(
                                         scope = scope,
-                                        onSent = { onShowMessage("Verification email sent to ${authUser?.email}") },
+                                        onSent = {
+                                            onShowMessage("Verification email requested for ${authUser?.email.orEmpty()}. Check inbox & spam (60s resend cooldown).")
+                                        },
                                         onError = { onShowMessage(it) }
                                     )
                                 },
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("profile_resend_verification_button")
                             ) { Text("Resend Email") }
                             TextButton(
                                 onClick = {
-                                    scope.launch {
-                                        runCatching { Firebase.auth.currentUser?.reload()?.await() }
+                                    refreshEmailVerificationStatus(scope) { verified, msg ->
                                         authRefreshTick++
-                                        if (Firebase.auth.currentUser?.isEmailVerified == true) {
-                                            onShowMessage("Email verified!")
-                                        }
+                                        onRefreshClaims()
+                                        onShowMessage(msg)
                                     }
-                                }
+                                },
+                                modifier = Modifier.testTag("profile_refresh_verification_button")
                             ) { Text("Refresh Status") }
                         }
                     }

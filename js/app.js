@@ -7,6 +7,7 @@ import { ACCOUNT_TYPES, APP_META, DEFAULT_ACCOUNT_ID, FREQUENCIES, NET_WORTH_CAT
 import {
   completeFirstLoginPasswordChange,
   createTransfer,
+  handleEmailVerificationActionCode,
   loginAsGuest,
   loginWithEmail,
   loginWithGoogle,
@@ -763,6 +764,30 @@ function renderAppShell() {
   const syncLabel = state.syncStatus === 'synced' ? 'Synced' : state.syncStatus === 'offline' ? 'Offline' : state.syncStatus === 'error' ? 'Sync Error' : 'Connecting…';
   const dotClass = state.syncStatus === 'synced' ? '' : state.syncStatus === 'offline' ? 'offline' : 'error';
 
+  const confirmAndSignOut = async () => {
+    if (!window.confirm('Sign out of PrasaTek SpendFlow? Your synchronized financial data remains safe.')) return;
+    await logoutUser();
+  };
+
+  const makeLogoutIcon = () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4');
+    const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    poly.setAttribute('points', '16 17 21 12 16 7');
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', '21'); line.setAttribute('y1', '12'); line.setAttribute('x2', '9'); line.setAttribute('y2', '12');
+    svg.appendChild(path); svg.appendChild(poly); svg.appendChild(line);
+    return svg;
+  };
+
   const sidebar = el('aside', { className: `sidebar ${sidebarOpen ? 'open' : ''}` }, [
     el('div', { className: 'sidebar-header' }, [
       el('div', { className: 'brand-lockup' }, [
@@ -784,12 +809,23 @@ function renderAppShell() {
         el('span', { text: item.title })
       ]))
     ])),
-    el('div', { className: 'sidebar-footer flex items-center justify-between' }, [
-      el('div', { className: 'flex items-center gap-2' }, [
-        el('span', { className: `sync-dot ${dotClass}` }),
-        el('span', { text: syncLabel })
+    el('div', { className: 'sidebar-footer flex-col gap-2' }, [
+      el('button', {
+        type: 'button',
+        className: 'nav-item',
+        style: { color: '#FCA5A5', minHeight: '38px', padding: '0 8px' },
+        onClick: confirmAndSignOut
+      }, [
+        makeLogoutIcon(),
+        el('span', { text: 'Sign Out' })
       ]),
-      el('span', { text: `v${APP_META.version}` })
+      el('div', { className: 'flex items-center justify-between' }, [
+        el('div', { className: 'flex items-center gap-2' }, [
+          el('span', { className: `sync-dot ${dotClass}` }),
+          el('span', { text: syncLabel })
+        ]),
+        el('span', { text: `v${APP_META.version}` })
+      ])
     ])
   ]);
 
@@ -797,7 +833,7 @@ function renderAppShell() {
 
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
   const topbar = el('header', { className: 'topbar no-print' }, [
-    el('div', { className: 'flex items-center gap-2' }, [
+    el('div', { className: 'flex items-center gap-2', style: { minWidth: 0 } }, [
       el('button', { className: 'btn-icon mobile-only', 'aria-label': 'Open menu', text: '☰', onClick: () => { sidebarOpen = true; notify(); } }),
       el('h1', { className: 'topbar-title', text: ROUTE_TITLES[state.route] || 'Dashboard' })
     ]),
@@ -807,7 +843,7 @@ function renderAppShell() {
         className: 'pill pill-amber',
         style: { border: 'none', cursor: 'pointer' },
         title: 'Open Super Admin Panel',
-        text: 'SUPER ADMIN',
+        text: 'ADMIN',
         onClick: () => navigate('admin')
       }) : null,
       el('span', { className: 'pill pill-muted mono', text: getBaseCurrency() }),
@@ -824,7 +860,17 @@ function renderAppShell() {
           notify();
         }
       }),
-      el('button', { className: 'btn btn-primary btn-sm', text: '+ Add', onClick: () => actions.openTxModal() })
+      el('button', { className: 'btn btn-primary btn-sm', text: '+ Add', onClick: () => actions.openTxModal() }),
+      el('button', {
+        type: 'button',
+        className: 'topbar-signout-btn',
+        'aria-label': 'Sign Out',
+        title: 'Sign Out of PrasaTek SpendFlow',
+        onClick: confirmAndSignOut
+      }, [
+        makeLogoutIcon(),
+        el('span', { text: 'Sign Out' })
+      ])
     ])
   ]);
 
@@ -940,6 +986,23 @@ function render() {
     }
   }
 }
+
+// Process Firebase email verification action link (?mode=verifyEmail&oobCode=...) if present
+(async function processEmailActionLink() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    const oobCode = params.get('oobCode');
+    if (mode === 'verifyEmail' && oobCode) {
+      const res = await handleEmailVerificationActionCode(oobCode);
+      pushToast(res.message, 'success');
+      window.history.replaceState(null, '', `${window.location.pathname}#/profile`);
+    }
+  } catch (err) {
+    pushToast(err?.message || 'Verification link error.', 'error');
+    window.history.replaceState(null, '', `${window.location.pathname}#/profile`);
+  }
+})();
 
 readRouteFromHash();
 subscribe(render);

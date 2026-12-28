@@ -65,6 +65,7 @@ import com.example.data.remote.AccountHasHistoryException
 import com.example.data.remote.AdminAnnouncement
 import com.example.data.remote.AdminAuditLog
 import com.example.data.remote.AdminClaimInfo
+import com.example.data.remote.AdminEmailDeliveryLog
 import com.example.data.remote.AdminRepository
 import com.example.data.remote.CategoryInUseException
 import com.example.data.remote.CsvImportExportManager
@@ -333,6 +334,9 @@ class SpendWiseViewModel(
 
     private val _adminAuditLogs = MutableStateFlow<List<AdminAuditLog>>(emptyList())
     val adminAuditLogs: StateFlow<List<AdminAuditLog>> = _adminAuditLogs.asStateFlow()
+
+    private val _emailDeliveryLogs = MutableStateFlow<List<AdminEmailDeliveryLog>>(emptyList())
+    val emailDeliveryLogs: StateFlow<List<AdminEmailDeliveryLog>> = _emailDeliveryLogs.asStateFlow()
 
     private var adminListenersStarted = false
     private var platformListenersStarted = false
@@ -1915,6 +1919,7 @@ class SpendWiseViewModel(
                 adminListenersStarted = true
                 launch { repo.observeAdminDirectory().collect { _adminUsers.value = it } }
                 launch { repo.observeAuditLogs().collect { _adminAuditLogs.value = it } }
+                launch { repo.observeEmailDeliveryLogs().collect { _emailDeliveryLogs.value = it } }
             }
         }
     }
@@ -1925,10 +1930,18 @@ class SpendWiseViewModel(
             _adminClaimInfo.value = _adminClaimInfo.value.copy(isVerifying = true)
             val info = repo.verifyCurrentClaims(forceRefresh = true)
             _adminClaimInfo.value = info
+            runCatching {
+                repo.syncCurrentUserDirectory(
+                    displayName = profile.value?.displayName.orEmpty(),
+                    baseCurrency = SupportedCurrency.fromCode(profile.value?.baseCurrency).code,
+                    syncHealth = if (failedSyncOpsCount.value > 0) "degraded" else "healthy"
+                )
+            }
             if (info.isAdmin && !adminListenersStarted) {
                 adminListenersStarted = true
                 launch { repo.observeAdminDirectory().collect { _adminUsers.value = it } }
                 launch { repo.observeAuditLogs().collect { _adminAuditLogs.value = it } }
+                launch { repo.observeEmailDeliveryLogs().collect { _emailDeliveryLogs.value = it } }
             }
             val sourceLabel = when (info.authorizationSource) {
                 "both" -> "Custom Claim + Firestore users/{uid}"
@@ -2321,6 +2334,7 @@ class SpendWiseViewModel(
         _adminClaimInfo.value = AdminClaimInfo(isVerifying = false, verified = false)
         _adminUsers.value = emptyList()
         _adminAuditLogs.value = emptyList()
+        _emailDeliveryLogs.value = emptyList()
         preferencesStore.setActiveUserId(null)
     }
 

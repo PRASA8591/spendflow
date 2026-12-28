@@ -85,12 +85,36 @@ object AuthValidator {
                 "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please wait a moment before trying again."
                 "ERROR_USER_DISABLED" -> "This account has been disabled."
                 "ERROR_CREDENTIAL_ALREADY_IN_USE" -> "This account is already linked to another PrasaTek SpendFlow profile."
+                "ERROR_EXPIRED_ACTION_CODE" -> "This verification or reset link has expired. Please request a new email."
+                "ERROR_INVALID_ACTION_CODE" -> "This verification or reset link is invalid or has already been used."
                 "ERROR_OPERATION_NOT_ALLOWED" ->
                     "This sign-in method is not enabled yet in Firebase Console (Authentication -> Sign-in method)."
                 else -> error.localizedMessage ?: "Authentication failed (${error.errorCode})."
             }
         }
         return error.localizedMessage ?: "Authentication failed. Please try again."
+    }
+}
+
+object EmailCooldownTracker {
+    const val DEFAULT_COOLDOWN_MS = 60_000L
+    private val lastSentByKey = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun remainingSeconds(key: String, nowMs: Long = System.currentTimeMillis(), cooldownMs: Long = DEFAULT_COOLDOWN_MS): Int {
+        val last = lastSentByKey[key] ?: return 0
+        val remaining = last + cooldownMs - nowMs
+        return if (remaining > 0L) ((remaining + 999L) / 1000L).toInt() else 0
+    }
+
+    @Synchronized
+    fun recordSent(key: String, nowMs: Long = System.currentTimeMillis()) {
+        lastSentByKey[key] = nowMs
+    }
+
+    @Synchronized
+    fun resetForTest(key: String? = null) {
+        if (key == null) lastSentByKey.clear() else lastSentByKey.remove(key)
     }
 }
 
@@ -393,14 +417,58 @@ fun resendVerificationEmail(
         onError("No signed-in user.")
         return
     }
+    if (user.email.isNullOrBlank()) {
+        onError("This account does not have an email address.")
+        return
+    }
+    if (user.isEmailVerified) {
+        onError("Your email address is already verified.")
+        return
+    }
+    val waitSec = EmailCooldownTracker.remainingSeconds("verify_${user.uid}")
+    if (waitSec > 0) {
+        onError("Please wait $waitSec seconds before requesting another verification email.")
+        return
+    }
     scope.launch {
         try {
             user.sendEmailVerification().await()
+            EmailCooldownTracker.recordSent("verify_${user.uid}")
+            Log.i("AuthEmail", "Verification send request accepted by Firebase Auth for uid=${user.uid.take(6)}…")
             onSent()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.w("AuthEmail", "Verification email request failed: ${e.javaClass.simpleName}")
             onError(AuthValidator.mapAuthException(e))
+        }
+    }
+}
+
+fun refreshEmailVerificationStatus(
+    scope: CoroutineScope,
+    onResult: (verified: Boolean, message: String) -> Unit
+) {
+    val user = Firebase.auth.currentUser
+    if (user == null) {
+        onResult(false, "No signed-in user.")
+        return
+    }
+    scope.launch {
+        try {
+            user.reload().await()
+            // Force token refresh so JWT email_verified claim stays in sync with Auth backend
+            runCatching { user.getIdToken(true).await() }
+            val verified = Firebase.auth.currentUser?.isEmailVerified == true
+            onResult(
+                verified,
+                if (verified) "Email verified successfully!"
+                else "Email is still unverified. Open the verification link in your inbox (check spam/junk) and try again."
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onResult(false, AuthValidator.mapAuthException(e))
         }
     }
 }

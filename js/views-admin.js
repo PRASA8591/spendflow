@@ -9,10 +9,13 @@ import { APP_META, DEFAULT_BASE_CURRENCY, FIREBASE_CONFIG, FIRESTORE_DATABASE_ID
 import {
   deleteAnnouncement,
   deleteDirectoryUser,
+  getVerificationCooldownRemaining,
   refreshAuthClaims,
+  refreshEmailVerificationStatus,
   saveAnnouncement,
   saveSystemConfig,
   sendAdminPasswordReset,
+  sendVerificationEmailWithCooldown,
   updateDirectoryUserRoleNote,
   updateDirectoryUserStatus
 } from './firebase-service.js';
@@ -56,6 +59,8 @@ function renderOverview(actions) {
   const users = state.adminUsers || [];
   const activeUsers = users.filter((u) => u.accountStatus !== 'suspended').length;
   const suspendedUsers = users.filter((u) => u.accountStatus === 'suspended').length;
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const newRegs7d = users.filter((u) => Number(u.createdAt?.toMillis?.() || 0) >= sevenDaysAgo).length;
   const activeAnn = (state.announcements || []).filter((a) => a.active).length;
   const cfg = state.systemConfig;
 
@@ -72,9 +77,9 @@ function renderOverview(actions) {
         el('span', { className: `pill ${suspendedUsers > 0 ? 'pill-coral' : 'pill-muted'}`, text: suspendedUsers > 0 ? 'Needs review' : 'Clear' })
       ]),
       el('div', { className: 'card stat-card' }, [
-        el('div', { className: 'text-xs text-muted fw-600', text: 'Active Announcements' }),
-        el('div', { className: 'stat-value mt-1', text: String(activeAnn) }),
-        el('span', { className: 'pill pill-muted', text: `${(state.announcements || []).length} total` })
+        el('div', { className: 'text-xs text-muted fw-600', text: 'New Registrations (7d)' }),
+        el('div', { className: 'stat-value mt-1', text: String(newRegs7d) }),
+        el('span', { className: 'pill pill-emerald', text: `${activeAnn} active notices` })
       ]),
       el('div', { className: 'card stat-card' }, [
         el('div', { className: 'text-xs text-muted fw-600', text: 'Audit Events' }),
@@ -170,7 +175,12 @@ function renderUsersTab() {
               ]),
               el('td', { className: 'mono text-xs', text: u.baseCurrency || DEFAULT_BASE_CURRENCY }),
               el('td', {}, [
-                el('span', { className: `pill ${suspended ? 'pill-coral' : 'pill-emerald'}`, text: suspended ? 'Suspended' : 'Active' }),
+                el('div', { className: 'flex gap-1 wrap' }, [
+                  el('span', { className: `pill ${suspended ? 'pill-coral' : 'pill-emerald'}`, text: suspended ? 'Suspended' : 'Active' }),
+                  u.emailVerified === true ? el('span', { className: 'pill pill-emerald', text: 'Verified' })
+                    : u.emailVerified === false ? el('span', { className: 'pill pill-amber', text: 'Unverified' })
+                      : null
+                ]),
                 u.mustChangePassword ? el('div', { className: 'text-xs mt-1', style: { color: '#D97706' }, text: 'Password reset pending' }) : null,
                 u.roleNote ? el('div', { className: 'text-xs text-muted mt-1', text: u.roleNote }) : null,
                 suspended && u.suspendedReason ? el('div', { className: 'text-xs text-muted mt-1', text: u.suspendedReason }) : null
@@ -544,6 +554,56 @@ function renderClaimsTab() {
       el('div', { className: 'banner banner-info mt-2' }, [
         el('div', { className: 'text-xs', text: 'Firebase Auth Custom Claims (preferred server-side mechanism) and Firestore users/{uid} fields are separate mechanisms. Both are server-protected so clients can never self-promote.' })
       ])
+    ]),
+    el('div', { className: 'card flex-col gap-2' }, [
+      el('h2', { className: 'card-title', text: 'Admin Email Verification & Delivery Diagnostics' }),
+      el('div', { className: 'list-row' }, [
+        el('span', { className: 'text-sm fw-600', text: 'Administrator Email Verified' }),
+        el('span', { className: `pill ${state.emailVerified ? 'pill-emerald' : 'pill-amber'}`, text: state.emailVerified ? 'Verified' : 'Unverified' })
+      ]),
+      el('div', { className: 'flex gap-2 wrap mt-1' }, [
+        !state.emailVerified && user?.email ? el('button', {
+          className: 'btn btn-primary btn-sm',
+          text: getVerificationCooldownRemaining() > 0 ? `Resend in ${getVerificationCooldownRemaining()}s` : 'Send Verification Email',
+          disabled: getVerificationCooldownRemaining() > 0,
+          onClick: async () => {
+            try {
+              const res = await sendVerificationEmailWithCooldown();
+              pushToast(`Verification email requested for ${res.email}. Check inbox & spam.`);
+            } catch (err) { pushToast(err.message, 'error'); }
+          }
+        }) : null,
+        el('button', {
+          className: 'btn btn-outline btn-sm',
+          text: 'Refresh Email Status',
+          onClick: async () => {
+            try {
+              const v = await refreshEmailVerificationStatus();
+              pushToast(v ? 'Email verified successfully!' : 'Still unverified — check inbox/spam link.', v ? 'success' : 'warn');
+            } catch (err) { pushToast(err.message, 'error'); }
+          }
+        })
+      ]),
+      (state.emailDeliveryLogs || []).length
+        ? el('div', { className: 'table-wrap mt-2' }, [
+          el('table', { className: 'data-table' }, [
+            el('thead', {}, [el('tr', {}, [
+              el('th', { text: 'Type' }),
+              el('th', { text: 'Recipient' }),
+              el('th', { text: 'Provider' }),
+              el('th', { text: 'Status' }),
+              el('th', { text: 'Time' })
+            ])]),
+            el('tbody', {}, (state.emailDeliveryLogs || []).slice(0, 10).map((l) => el('tr', {}, [
+              el('td', { className: 'mono text-xs', text: l.type || 'email' }),
+              el('td', { className: 'text-xs', text: l.recipientMasked || '—' }),
+              el('td', { className: 'text-xs', text: l.provider || '—' }),
+              el('td', {}, [el('span', { className: `pill ${l.accepted ? 'pill-emerald' : 'pill-coral'}`, text: l.accepted ? 'Accepted' : (l.errorSummary || 'Failed').slice(0, 28) })]),
+              el('td', { className: 'text-xs text-muted', text: formatTs(l.createdAt) })
+            ])))
+          ])
+        ])
+        : el('div', { className: 'text-xs text-muted mt-1', text: 'No backend email delivery records yet. Standard Firebase Auth client emails do not populate this log; set RESEND_API_KEY and EMAIL_FROM on Cloud Functions for branded server-side delivery logs.' })
     ]),
     el('div', { className: 'card flex-col gap-2' }, [
       el('h2', { className: 'card-title', text: 'Security & Suspicious Activity Indicators' }),

@@ -66,13 +66,14 @@ async function getOrCreateAdminUser() {
     if (tempPassword && tempPassword.length < 10) {
       throw new Error('ADMIN_TEMP_PASSWORD must be at least 10 characters when provided.');
     }
+    const markVerified = args.includes('--mark-verified');
     const created = await auth.createUser({
       email,
-      emailVerified: true,
+      emailVerified: markVerified,
       displayName: 'PrasaTek Administrator',
       ...(tempPassword ? { password: tempPassword } : {})
     });
-    console.log(`Created Firebase Auth user for ${email} (UID: ${created.uid}).`);
+    console.log(`Created Firebase Auth user for ${email} (UID: ${created.uid}, emailVerified=${markVerified}).`);
     return created;
   }
 }
