@@ -408,8 +408,13 @@ export async function sendPasswordReset(email) {
       if (apiRes.status === 429) {
         throw Object.assign(new Error(apiRes.data?.message || 'Too many requests. Please wait before trying again.'), { code: 'auth/too-many-requests' });
       }
-      if (apiRes.status !== 404 && apiRes.data?.error !== 'not_configured') {
-        throw Object.assign(new Error(apiRes.data?.message || 'Unable to send password reset email.'), { code: apiRes.data?.error || 'reset_failed' });
+      if (
+        apiRes.status !== 404 &&
+        apiRes.data?.error !== 'not_configured' &&
+        apiRes.data?.error !== 'server_auth_unconfigured'
+      ) {
+        const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status);
+        throw Object.assign(new Error(msg), { code: apiRes.data?.error || 'reset_failed' });
       }
     }
   } catch (err) {
@@ -546,19 +551,141 @@ export function isOtpVerifyInFlight() {
   return Boolean(state.otpVerifyInFlight);
 }
 
-async function callAuthApi(path, body = {}, { requireAuth = true, retryOnExpired = true } = {}) {
-  const user = auth.currentUser;
-  if (requireAuth && !user) {
-    throw Object.assign(new Error('Please sign in first.'), { code: 'unauthenticated', statusCode: 401 });
+const PLACEHOLDER_TOKEN_VALUES = new Set([
+  'firebase id token',
+  '<firebase id token>',
+  '<idtoken>',
+  'idtoken',
+  'null',
+  'undefined',
+  'token'
+]);
+
+function mapBackendAuthError(errorCode, rawMessage = '', status = 0) {
+  const code = String(errorCode || '').toLowerCase();
+  const msg = String(rawMessage || '');
+  const looksTechnical = /firebase id token|bearer|authorization|argument-error|jwt|decoding/i.test(msg);
+
+  if (code === 'missing_auth_header' || code === 'malformed_auth_header' || code === 'unauthenticated') {
+    return 'Please sign in again to request a verification code.';
   }
+  if (code === 'token_expired') {
+    return 'Your sign-in session expired. Please sign in again and try once more.';
+  }
+  if (code === 'token_revoked') {
+    return 'Your sign-in session ended. Please sign in again to continue.';
+  }
+  if (code === 'invalid_token' || code === 'missing_token' || code === 'token_error') {
+    return 'We could not confirm your sign-in session right now. Please sign in again or try in a moment.';
+  }
+  if (code === 'server_auth_unconfigured' || code === 'not_configured') {
+    return 'The verification email service is temporarily unavailable. Please try again later.';
+  }
+  if (code === 'user_disabled') {
+    return 'This account has been disabled.';
+  }
+  if (status === 429 || code === 'resend_cooldown' || code === 'rate_limited') {
+    return msg && !looksTechnical ? msg : 'Too many requests. Please wait a moment before trying again.';
+  }
+  if (status >= 500 && looksTechnical) {
+    return 'The verification email service is temporarily unavailable. Please try again later.';
+  }
+  if (!msg || looksTechnical) {
+    return 'Unable to send verification code right now. Please try again later.';
+  }
+  return msg;
+}
+
+async function resolveAuthenticatedUser(preferredUser = null, timeoutMs = 4000) {
+  if (preferredUser && typeof preferredUser.getIdToken === 'function') {
+    return preferredUser;
+  }
+  if (auth.currentUser && typeof auth.currentUser.getIdToken === 'function') {
+    return auth.currentUser;
+  }
+  if (typeof auth.authStateReady === 'function') {
+    try {
+      await Promise.race([
+        auth.authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 2500)))
+      ]);
+    } catch {}
+    if (auth.currentUser && typeof auth.currentUser.getIdToken === 'function') {
+      return auth.currentUser;
+    }
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let unsubscribe = () => {};
+    const finish = (u) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { unsubscribe(); } catch {}
+      resolve(u || auth.currentUser || null);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      unsubscribe = onAuthStateChanged(auth, (u) => {
+        if (u) finish(u);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+async function getValidIdToken(user, forceRefresh = false) {
+  if (!user || typeof user.getIdToken !== 'function') {
+    throw Object.assign(new Error('Please sign in again to request a verification code.'), {
+      code: 'unauthenticated',
+      statusCode: 401
+    });
+  }
+  let token;
+  try {
+    token = await user.getIdToken(forceRefresh);
+  } catch (err) {
+    const code = err?.code || 'token_error';
+    throw Object.assign(new Error(mapBackendAuthError(code, err?.message, 401)), {
+      code,
+      statusCode: 401
+    });
+  }
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+  if (!cleanToken || PLACEHOLDER_TOKEN_VALUES.has(cleanToken.toLowerCase())) {
+    throw Object.assign(new Error('We could not confirm your sign-in session right now. Please sign in again.'), {
+      code: 'missing_token',
+      statusCode: 401
+    });
+  }
+  return cleanToken;
+}
+
+async function callAuthApi(
+  path,
+  body = {},
+  { requireAuth = true, retryOnAuthError = true, userOverride = null } = {}
+) {
+  const user = requireAuth
+    ? await resolveAuthenticatedUser(userOverride)
+    : (userOverride || auth.currentUser || null);
+
+  if (requireAuth && !user) {
+    throw Object.assign(new Error('Please sign in again to request a verification code.'), {
+      code: 'unauthenticated',
+      statusCode: 401
+    });
+  }
+
   const doFetch = async (forceRefreshToken) => {
     const headers = {
       'Content-Type': 'application/json',
       'X-Client-Platform': 'web'
     };
     if (user) {
-      const token = await user.getIdToken(forceRefreshToken);
-      headers.Authorization = `Bearer ${token}`;
+      const idToken = await getValidIdToken(user, forceRefreshToken);
+      headers.Authorization = `Bearer ${idToken}`;
     }
     const url = `${API_BASE_URL}${path}`;
     const response = await fetch(url, {
@@ -572,17 +699,26 @@ async function callAuthApi(path, body = {}, { requireAuth = true, retryOnExpired
   };
 
   let res = await doFetch(false);
-  if (retryOnExpired && user && res.status === 401 && res.data?.error === 'token_expired') {
+  const authErrCode = String(res.data?.error || '');
+  if (
+    retryOnAuthError &&
+    user &&
+    res.status === 401 &&
+    (authErrCode === 'token_expired' || authErrCode === 'invalid_token')
+  ) {
     res = await doFetch(true);
   }
   return res;
 }
 
 async function requestEmailOtpInternal(user, { silentGuard = false, allowLinkFallback = false } = {}) {
-  if (!user) return { ok: false, code: 'no-user', message: 'Please sign in first.' };
-  const uid = user.uid;
-  if (!user.email) return { ok: false, code: 'no-email', message: 'This account does not have an email address.' };
-  if (user.emailVerified) {
+  const activeUser = await resolveAuthenticatedUser(user);
+  if (!activeUser) {
+    return { ok: false, code: 'no-user', message: 'Please sign in first to verify your email address.' };
+  }
+  const uid = activeUser.uid;
+  if (!activeUser.email) return { ok: false, code: 'no-email', message: 'This account does not have an email address.' };
+  if (activeUser.emailVerified) {
     state.emailVerified = true;
     state.otpStatusMsg = '';
     state.otpErrorMsg = '';
@@ -611,7 +747,11 @@ async function requestEmailOtpInternal(user, { silentGuard = false, allowLinkFal
   notify();
 
   try {
-    const res = await callAuthApi('/api/auth/register/request-otp', {}, { requireAuth: true });
+    const res = await callAuthApi(
+      '/api/auth/register/request-otp',
+      {},
+      { requireAuth: true, userOverride: activeUser }
+    );
     if (res.isJson && res.ok && res.data?.alreadyVerified) {
       state.emailVerified = true;
       persistOtpChallenge(uid, '', 0);
@@ -624,13 +764,13 @@ async function requestEmailOtpInternal(user, { silentGuard = false, allowLinkFal
       persistOtpChallenge(uid, res.data.challengeId, Date.now() + expSec * 1000);
       state.emailRateLimited = false;
       state.emailLastError = '';
-      state.otpStatusMsg = `A 6-digit verification code was sent to ${user.email}. Check your inbox and spam folder.`;
+      state.otpStatusMsg = `A 6-digit verification code was sent to ${activeUser.email}. Check your inbox and spam folder.`;
       state.otpErrorMsg = '';
-      return { ok: true, mode: 'otp', email: user.email, cooldownSeconds: cdSec, expiresInSeconds: expSec, data: res.data };
+      return { ok: true, mode: 'otp', email: activeUser.email, cooldownSeconds: cdSec, expiresInSeconds: expSec, data: res.data };
     }
     if (res.status === 429) {
       const waitSec = Number(res.data?.retryAfterSeconds || 60);
-      const msg = res.data?.message || `Please wait ${waitSec} seconds before requesting another code.`;
+      const msg = mapBackendAuthError(res.data?.error, res.data?.message, 429);
       persistCooldownUntil(uid, Date.now() + waitSec * 1000);
       state.emailRateLimited = true;
       state.emailLastError = msg;
@@ -638,30 +778,31 @@ async function requestEmailOtpInternal(user, { silentGuard = false, allowLinkFal
       return { ok: false, code: 'rate_limited', rateLimited: true, retryAfterSeconds: waitSec, message: msg };
     }
 
-    const backendUnavailable = !res.isJson || res.status === 404 || res.data?.error === 'not_configured';
+    const backendUnavailable =
+      !res.isJson ||
+      res.status === 404 ||
+      res.data?.error === 'not_configured' ||
+      res.data?.error === 'server_auth_unconfigured';
     if (allowLinkFallback && backendUnavailable) {
       otpInFlightUids.delete(uid);
       state.otpRequestInFlight = false;
-      const linkRes = await sendVerificationInternal(user, { silentGuard });
-      if (linkRes.ok) {
-        return { ...linkRes, mode: 'link' };
-      }
+      const linkRes = await sendVerificationInternal(activeUser, { silentGuard });
       return { ...linkRes, mode: 'link' };
     }
 
-    const msg = res.data?.message || (backendUnavailable
-      ? 'OTP email service is not deployed or configured on this host yet. Use Send Verification Link below.'
-      : 'Unable to send verification code right now.');
+    const msg = backendUnavailable
+      ? 'Verification code service is temporarily unavailable. Please use Send Verification Link below.'
+      : mapBackendAuthError(res.data?.error, res.data?.message, res.status);
     state.otpErrorMsg = msg;
     return { ok: false, code: res.data?.error || 'request_failed', message: msg };
   } catch (err) {
     if (allowLinkFallback) {
       otpInFlightUids.delete(uid);
       state.otpRequestInFlight = false;
-      const linkRes = await sendVerificationInternal(user, { silentGuard });
+      const linkRes = await sendVerificationInternal(activeUser, { silentGuard });
       return { ...linkRes, mode: 'link' };
     }
-    const msg = err?.message || 'Network error while requesting verification code.';
+    const msg = mapBackendAuthError(err?.code, err?.message, err?.statusCode || 0);
     state.otpErrorMsg = msg;
     return { ok: false, code: err?.code || 'network_error', message: msg };
   } finally {
@@ -684,7 +825,7 @@ export async function requestEmailOtp() {
 }
 
 export async function verifyEmailOtp(challengeId, otpCode) {
-  const user = auth.currentUser;
+  const user = await resolveAuthenticatedUser(auth.currentUser);
   if (!user) throw new Error('Please sign in first.');
   if (state.otpVerifyInFlight) {
     throw Object.assign(new Error('Verification is already in progress. Please wait.'), { code: 'in-flight' });
@@ -710,13 +851,17 @@ export async function verifyEmailOtp(challengeId, otpCode) {
   notify();
 
   try {
-    const res = await callAuthApi('/api/auth/register/verify-otp', { challengeId: cleanChallengeId, otp: cleanOtp }, { requireAuth: true });
+    const res = await callAuthApi(
+      '/api/auth/register/verify-otp',
+      { challengeId: cleanChallengeId, otp: cleanOtp },
+      { requireAuth: true, userOverride: user }
+    );
     if (!res.ok) {
       const errCode = res.data?.error || 'verify_failed';
       if (errCode === 'otp_expired' || errCode === 'otp_already_used' || errCode === 'too_many_attempts') {
         persistOtpChallenge(user.uid, '', 0);
       }
-      const msg = res.data?.message || 'Verification failed. Please check the code and try again.';
+      const msg = mapBackendAuthError(errCode, res.data?.message, res.status);
       state.otpErrorMsg = msg;
       throw Object.assign(new Error(msg), { code: errCode });
     }
@@ -792,9 +937,13 @@ async function sendVerificationInternal(user, { silentGuard = false } = {}) {
   };
 
   try {
-    // 1. Prefer the secure Vercel Apps Script backend endpoint (authenticated via Firebase ID Token)
+    // 1. Prefer the secure Vercel Apps Script backend endpoint (authenticated via current user's ID Token)
     try {
-      const apiRes = await callAuthApi('/api/auth/send-verification', {}, { requireAuth: true });
+      const apiRes = await callAuthApi(
+        '/api/auth/send-verification',
+        {},
+        { requireAuth: true, userOverride: user }
+      );
       if (apiRes.isJson) {
         if (apiRes.ok && apiRes.data?.alreadyVerified) {
           state.emailVerified = true;
@@ -812,15 +961,19 @@ async function sendVerificationInternal(user, { silentGuard = false } = {}) {
         }
         if (apiRes.status === 429) {
           const waitSec = Number(apiRes.data?.retryAfterSeconds || 300);
-          const msg = apiRes.data?.message || 'Too many requests. Firebase has temporarily limited verification requests. Please wait before trying again.';
+          const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, 429);
           state.emailRateLimited = true;
           state.emailLastError = msg;
           persistCooldownUntil(uid, Date.now() + waitSec * 1000);
           return { ok: false, code: 'rate_limited', message: msg, rateLimited: true };
         }
-        // Only fall back to Firebase Auth client email when custom backend provider isn't configured (503) or route isn't deployed (404)
-        if (apiRes.status !== 404 && apiRes.data?.error !== 'not_configured') {
-          const msg = apiRes.data?.message || 'Unable to send verification email right now.';
+        // Fall back to Firebase Auth client email when custom backend isn't deployed/configured
+        if (
+          apiRes.status !== 404 &&
+          apiRes.data?.error !== 'not_configured' &&
+          apiRes.data?.error !== 'server_auth_unconfigured'
+        ) {
+          const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status);
           state.emailLastError = msg;
           return { ok: false, code: apiRes.data?.error || 'delivery_failed', message: msg };
         }

@@ -94,6 +94,41 @@ class AuthApiClient(
         return builder.build()
     }
 
+    private fun sanitizeBearerToken(raw: String?): String? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        if (clean.any { it.isWhitespace() }) return null
+        if (clean.lowercase() in PLACEHOLDER_TOKENS) return null
+        return clean
+    }
+
+    private fun mapUserFacingMessage(
+        errorCode: String?,
+        rawMessage: String?,
+        statusCode: Int
+    ): String {
+        val code = errorCode?.lowercase().orEmpty()
+        val msg = rawMessage?.trim().orEmpty()
+        val looksTechnical = TECHNICAL_ERROR_REGEX.containsMatchIn(msg)
+        return when {
+            code == "missing_auth_header" || code == "malformed_auth_header" || code == "unauthenticated" ->
+                "Please sign in again to continue."
+            code == "token_expired" ->
+                "Your sign-in session expired. Please sign in again and try once more."
+            code == "token_revoked" ->
+                "Your sign-in session ended. Please sign in again to continue."
+            code == "invalid_token" || code == "missing_token" || code == "token_error" ->
+                "Your sign-in session could not be confirmed. Please sign in again and try again."
+            code == "server_auth_unconfigured" || code == "not_configured" ->
+                "Email verification service is temporarily unavailable. Please try again later."
+            code == "user_disabled" ->
+                "This account has been disabled."
+            msg.isBlank() || looksTechnical ->
+                if (statusCode in 200..299) "OK" else "Unable to complete the request right now. Please try again later."
+            else -> msg
+        }
+    }
+
     private suspend fun postAuthenticated(
         path: String,
         payload: JSONObject,
@@ -104,7 +139,7 @@ class AuthApiClient(
                 ok = false,
                 statusCode = 0,
                 errorCode = "api_base_url_missing",
-                message = "Backend API HTTPS base URL is not configured."
+                message = "Email verification service is not configured right now."
             )
         }
 
@@ -118,38 +153,44 @@ class AuthApiClient(
             )
         }
 
-        val token = try {
-            user?.getIdToken(false)?.await()?.token
+        suspend fun fetchToken(forceRefresh: Boolean): String? =
+            sanitizeBearerToken(user?.getIdToken(forceRefresh)?.await()?.token)
+
+        val initialToken = try {
+            fetchToken(false)
         } catch (e: Exception) {
             if (requireAuth) {
                 return@withContext AuthApiResult(
                     ok = false,
                     statusCode = 401,
                     errorCode = "token_error",
-                    message = "Unable to retrieve Firebase ID token."
+                    message = "Your sign-in session could not be confirmed. Please sign in again and try again."
                 )
             }
             null
         }
 
-        if (requireAuth && token.isNullOrBlank()) {
+        if (requireAuth && initialToken.isNullOrBlank()) {
             return@withContext AuthApiResult(
                 ok = false,
                 statusCode = 401,
                 errorCode = "missing_token",
-                message = "Missing Firebase authentication token."
+                message = "Your sign-in session could not be confirmed. Please sign in again and try again."
             )
         }
 
-        try {
-            val request = buildRequest(path = path, payload = payload, bearerToken = token)
-            client.newCall(request).execute().use { response ->
+        fun executeOnce(bearerToken: String?): AuthApiResult {
+            val request = buildRequest(path = path, payload = payload, bearerToken = bearerToken)
+            return client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 val json = runCatching { if (raw.isNotBlank()) JSONObject(raw) else JSONObject() }
                     .getOrDefault(JSONObject())
                 val retryHeader = response.header("Retry-After")?.toIntOrNull() ?: 0
+                val errorCode = json.optString("error").takeIf { it.isNotBlank() }
+                val ok = response.isSuccessful && json.optBoolean("ok", false)
+                val rawMsg = json.optString("message").takeIf { it.isNotBlank() }
                 AuthApiResult(
-                    ok = response.isSuccessful && json.optBoolean("ok", false),
+                    ok = ok,
                     statusCode = response.code,
                     emailAccepted = json.optBoolean("emailAccepted", false),
                     alreadyVerified = json.optBoolean("alreadyVerified", false),
@@ -158,17 +199,49 @@ class AuthApiClient(
                     retryAfterSeconds = json.optInt("retryAfterSeconds", retryHeader),
                     firebaseEmailVerified = if (json.has("firebaseEmailVerified")) json.optBoolean("firebaseEmailVerified") else null,
                     customEmailVerified = if (json.has("customEmailVerified")) json.optBoolean("customEmailVerified") else null,
-                    errorCode = json.optString("error").takeIf { it.isNotBlank() },
-                    message = json.optString("message", if (response.isSuccessful) "OK" else "Request failed (HTTP ${response.code}).")
+                    errorCode = errorCode,
+                    message = mapUserFacingMessage(errorCode, rawMsg, response.code)
                 )
             }
+        }
+
+        try {
+            var result = executeOnce(initialToken)
+            if (
+                requireAuth &&
+                user != null &&
+                result.statusCode == 401 &&
+                (result.errorCode == "token_expired" || result.errorCode == "invalid_token")
+            ) {
+                val refreshedToken = runCatching { fetchToken(true) }.getOrNull()
+                if (!refreshedToken.isNullOrBlank()) {
+                    result = executeOnce(refreshedToken)
+                }
+            }
+            result
         } catch (e: Exception) {
             AuthApiResult(
                 ok = false,
                 statusCode = 0,
                 errorCode = "network_error",
-                message = "Unable to reach backend email service. Please try again later."
+                message = "Unable to reach the email verification service. Please try again later."
             )
         }
+    }
+
+    private companion object {
+        val PLACEHOLDER_TOKENS = setOf(
+            "firebase id token",
+            "<firebase id token>",
+            "<idtoken>",
+            "idtoken",
+            "null",
+            "undefined",
+            "token"
+        )
+        val TECHNICAL_ERROR_REGEX = Regex(
+            pattern = "firebase id token|bearer|authorization|argument-error|jwt|decoding",
+            option = RegexOption.IGNORE_CASE
+        )
     }
 }

@@ -452,3 +452,95 @@ test('12-13. Android & Web client contract on send-verification and password-res
   assert.equal(res.json().emailAccepted, true);
   assert.equal(sent.length, 3);
 });
+
+test('14. Placeholder tokens rejected with friendly messages (no technical jargon leaked)', async () => {
+  const db = createFakeFirestore();
+  let verifyCalled = false;
+  const auth = {
+    async verifyIdToken() {
+      verifyCalled = true;
+      throw new Error('Should not be called for placeholder tokens');
+    }
+  };
+  const handler = createRequestOtpHandler({
+    auth,
+    db,
+    env: TEST_ENV,
+    fetchImpl: async () => { throw new Error('Should not send email'); },
+    now: () => 1_735_300_000_000
+  });
+
+  const placeholders = [
+    'Bearer Firebase ID Token',
+    'Bearer <idToken>',
+    'Bearer <Firebase ID Token>',
+    'Bearer null',
+    'Bearer undefined'
+  ];
+
+  for (const header of placeholders) {
+    const res = makeRes();
+    await handler(makeReq({ headers: { authorization: header } }), res);
+    assert.equal(res.statusCode, 401);
+    const body = res.json();
+    assert.equal(body.error, 'invalid_token');
+    assert.ok(body.message && !/firebase id token|bearer|authorization/i.test(body.message), `Leaked technical wording: ${body.message}`);
+  }
+  assert.equal(verifyCalled, false);
+});
+
+test('15. Admin SDK credential errors return 503 server_auth_unconfigured instead of 401 invalid_token', async () => {
+  const db = createFakeFirestore();
+  const credErr = Object.assign(new Error('Could not load the default credentials.'), { code: 'app/invalid-credential' });
+  const auth = {
+    async verifyIdToken() {
+      throw credErr;
+    }
+  };
+  const handler = createRequestOtpHandler({
+    auth,
+    db,
+    env: TEST_ENV,
+    fetchImpl: async () => { throw new Error('Should not send email'); },
+    now: () => 1_735_300_000_000
+  });
+
+  const res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer header.payload.signature' } }), res);
+  assert.equal(res.statusCode, 503);
+  const body = res.json();
+  assert.equal(body.error, 'server_auth_unconfigured');
+  assert.ok(body.message && !/firebase id token|bearer|default credentials/i.test(body.message), `Leaked technical wording: ${body.message}`);
+});
+
+test('16. Newly registered unverified user token succeeds and sends hashed OTP via Apps Script', async () => {
+  const db = createFakeFirestore();
+  const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJ1aWQiOiJuZXdfdXNlciJ9.c2lnbmF0dXJl';
+  const auth = createFakeAuth({
+    [jwt]: { uid: 'uid_new_reg', email: 'newuser@example.com', email_verified: false }
+  });
+  const sent = [];
+  const handler = createRequestOtpHandler({
+    auth,
+    db,
+    env: TEST_ENV,
+    fetchImpl: async (url, init) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true, id: 'gas_new_1' }), { status: 200 });
+    },
+    now: () => 1_735_300_000_000
+  });
+
+  const res = makeRes();
+  await handler(makeReq({ headers: { authorization: `Bearer ${jwt}` }, body: {} }), res);
+  assert.equal(res.statusCode, 200);
+  const data = res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.emailAccepted, true);
+  assert.equal(data.firebaseEmailVerified, false);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.to, 'newuser@example.com');
+  assert.equal(sent[0].body.secret, TEST_ENV.GOOGLE_APPS_SCRIPT_SHARED_SECRET);
+  assert.equal(auth._updatedUsers.size, 0);
+});
+

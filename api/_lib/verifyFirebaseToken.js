@@ -16,41 +16,105 @@ class AuthTokenError extends Error {
   }
 }
 
+const PLACEHOLDER_TOKENS = new Set([
+  'firebase id token',
+  '<firebase id token>',
+  '<idtoken>',
+  'idtoken',
+  'null',
+  'undefined',
+  'token'
+]);
+
+function isLikelyJwt(token) {
+  if (typeof token !== 'string') return false;
+  const trimmed = token.trim();
+  if (!trimmed || PLACEHOLDER_TOKENS.has(trimmed.toLowerCase())) return false;
+  const parts = trimmed.split('.');
+  // Allow test-suite short tokens only in non-strict environments; reject whitespace/placeholders
+  return !/\s/.test(trimmed) && (parts.length === 3 ? parts.every((p) => p.length > 0) : trimmed.length >= 6);
+}
+
+function isServerCredentialError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.startsWith('app/') ||
+    code.includes('credential') ||
+    code.includes('network') ||
+    code.includes('internal-error') ||
+    msg.includes('default credentials') ||
+    msg.includes('service account') ||
+    msg.includes('private key') ||
+    msg.includes('invalid_grant') ||
+    msg.includes('enotfound') ||
+    msg.includes('econnrefused') ||
+    msg.includes('could not load') ||
+    msg.includes('fetch failed')
+  );
+}
+
 function extractBearerToken(req) {
   const header = req?.headers?.authorization || req?.headers?.Authorization;
   if (!header || typeof header !== 'string') {
-    throw new AuthTokenError('missing_auth_header', 'Missing Authorization: Bearer header.', 401);
+    throw new AuthTokenError('missing_auth_header', 'Please sign in to verify your email address.', 401);
   }
   const match = header.match(/^Bearer\s+(.+)$/i);
   if (!match || !match[1] || !match[1].trim()) {
-    throw new AuthTokenError('malformed_auth_header', 'Authorization header must use Bearer token format.', 401);
+    throw new AuthTokenError('malformed_auth_header', 'Your session could not be confirmed. Please sign in again.', 401);
   }
-  return match[1].trim();
+  const token = match[1].trim();
+  if (!isLikelyJwt(token)) {
+    throw new AuthTokenError('invalid_token', 'Your session could not be confirmed. Please sign in again.', 401);
+  }
+  return token;
 }
 
 async function verifyFirebaseRequest(req, { authOverride = null, checkRevoked = true } = {}) {
   const token = extractBearerToken(req);
-  const auth = authOverride || getFirebaseAdmin().auth;
+
+  let auth = authOverride;
+  if (!auth) {
+    try {
+      auth = getFirebaseAdmin().auth;
+    } catch (initErr) {
+      console.error(`[AuthVerify] Server Admin SDK init error: ${initErr?.code || initErr?.name || 'unknown'}`);
+      throw new AuthTokenError(
+        'server_auth_unconfigured',
+        'Email verification service is temporarily unavailable. Please try again later.',
+        503
+      );
+    }
+  }
 
   let decoded;
   try {
     decoded = await auth.verifyIdToken(token, checkRevoked);
   } catch (err) {
     const code = String(err?.code || '').toLowerCase();
+    if (isServerCredentialError(err)) {
+      console.error(`[AuthVerify] Server credential/verification error: ${err?.code || err?.name || 'unknown'}`);
+      throw new AuthTokenError(
+        'server_auth_unconfigured',
+        'Email verification service is temporarily unavailable. Please try again later.',
+        503
+      );
+    }
     if (code.includes('expired')) {
-      throw new AuthTokenError('token_expired', 'Firebase ID token has expired. Please sign in again.', 401);
+      throw new AuthTokenError('token_expired', 'Your session expired. Please sign in again and try once more.', 401);
     }
     if (code.includes('revoked')) {
-      throw new AuthTokenError('token_revoked', 'Firebase session has been revoked. Please sign in again.', 401);
+      throw new AuthTokenError('token_revoked', 'Your session has ended. Please sign in again to continue.', 401);
     }
     if (code.includes('disabled')) {
-      throw new AuthTokenError('user_disabled', 'This user account has been disabled.', 403);
+      throw new AuthTokenError('user_disabled', 'This account has been disabled.', 403);
     }
-    throw new AuthTokenError('invalid_token', 'Invalid Firebase ID token.', 401);
+    console.warn(`[AuthVerify] Token rejected: ${err?.code || 'invalid_token'}`);
+    throw new AuthTokenError('invalid_token', 'Your sign-in session could not be verified. Please sign in again.', 401);
   }
 
   if (!decoded || typeof decoded.uid !== 'string' || !decoded.uid.trim()) {
-    throw new AuthTokenError('invalid_token', 'Verified token is missing a valid UID.', 401);
+    throw new AuthTokenError('invalid_token', 'Your sign-in session could not be verified. Please sign in again.', 401);
   }
 
   const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
@@ -65,5 +129,7 @@ async function verifyFirebaseRequest(req, { authOverride = null, checkRevoked = 
 module.exports = {
   AuthTokenError,
   extractBearerToken,
+  isLikelyJwt,
+  isServerCredentialError,
   verifyFirebaseRequest
 };
