@@ -133,3 +133,51 @@ test('All consolidated admin and auth routes are registered and preserve req/res
     assert.notEqual(r.res.statusCode, 404, `/api/auth/${route} returned 404`);
   }
 });
+
+test('All frontend ES module imports resolve to valid exports (prevents infinite loading screen)', () => {
+  const jsDir = path.join(ROOT, 'js');
+  const files = fs.readdirSync(jsDir).filter((f) => f.endsWith('.js'));
+  const exportsMap = new Map();
+
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(jsDir, f), 'utf8');
+    const ex = new Set();
+    for (const m of src.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g)) {
+      ex.add(m[1]);
+    }
+    for (const m of src.matchAll(/export\s*\{([^}]+)\}/g)) {
+      for (const part of m[1].split(',')) {
+        const clean = part.trim().split(/\s+as\s+/);
+        const name = (clean[1] || clean[0]).trim();
+        if (name) ex.add(name);
+      }
+    }
+    exportsMap.set(`./${f}`, ex);
+  }
+
+  const missing = [];
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(jsDir, f), 'utf8');
+    for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/g)) {
+      const target = m[2].replace(/\?.*$/, '');
+      const avail = exportsMap.get(target);
+      if (!avail) {
+        missing.push(`${f} -> missing file ${target}`);
+        continue;
+      }
+      for (const part of m[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/)[0].trim();
+        if (name && !avail.has(name)) {
+          missing.push(`${f} imports missing export '${name}' from ${target}`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(missing, [], `Broken ES module imports found: ${missing.join('; ')}`);
+
+  // Confirm startup code never triggers Admin Panel API calls before auth/role verification
+  const appSrc = fs.readFileSync(path.join(jsDir, 'app.js'), 'utf8');
+  assert.equal(appSrc.includes('adminApi'), false, 'app.js must not invoke adminApi during startup');
+  assert.ok(appSrc.includes('window.__spendflowBooted = true'));
+});

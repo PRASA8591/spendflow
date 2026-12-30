@@ -133,6 +133,16 @@ function resolveRoleSource(claimAdmin, docAdmin) {
   return 'none';
 }
 
+function withTimeout(promise, ms, label = 'operation') {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    })
+  ]);
+}
+
 export async function verifyUserRoleClaim(user, forceRefresh = true) {
   let rawClaims = {};
   let signInProvider = 'unknown';
@@ -141,7 +151,7 @@ export async function verifyUserRoleClaim(user, forceRefresh = true) {
   let expirationTime = '';
 
   try {
-    const result = await user.getIdTokenResult(forceRefresh);
+    const result = await withTimeout(user.getIdTokenResult(forceRefresh), 8000, 'Token verification');
     rawClaims = result?.claims || {};
     signInProvider = result?.signInProvider || 'unknown';
     authTime = result?.authTime || '';
@@ -150,7 +160,7 @@ export async function verifyUserRoleClaim(user, forceRefresh = true) {
   } catch {
     if (forceRefresh) {
       try {
-        const cached = await user.getIdTokenResult(false);
+        const cached = await withTimeout(user.getIdTokenResult(false), 5000, 'Cached token verification');
         rawClaims = cached?.claims || {};
         signInProvider = cached?.signInProvider || 'unknown';
         authTime = cached?.authTime || '';
@@ -165,7 +175,7 @@ export async function verifyUserRoleClaim(user, forceRefresh = true) {
   // Also check server-protected root users/{uid} Firestore document for exact authenticated UID
   let userDocMeta = { found: false, isAdmin: false, admin: false, role: '', error: null };
   try {
-    const snap = await getDoc(doc(db, 'users', user.uid));
+    const snap = await withTimeout(getDoc(doc(db, 'users', user.uid)), 8000, 'Role document lookup');
     if (snap.exists() && snap.id === user.uid) {
       const data = snap.data() || {};
       userDocMeta = {
@@ -261,17 +271,31 @@ export async function refreshAuthClaims() {
 let authSessionSeq = 0;
 
 export function startAuthListener(onReady) {
-  onAuthStateChanged(auth, async (user) => {
-    const seq = ++authSessionSeq;
-    detachListeners();
-    if (!user) {
-      resetUserData();
-      state.user = null;
+  let settledOnce = false;
+  const authWatchdog = setTimeout(() => {
+    if (!settledOnce && !state.authReady) {
+      state.startupError = 'Authentication took longer than expected to respond. Check your internet connection and try again.';
       state.authReady = true;
       notify();
-      onReady?.(null);
-      return;
     }
+  }, 10000);
+
+  onAuthStateChanged(
+    auth,
+    async (user) => {
+      settledOnce = true;
+      clearTimeout(authWatchdog);
+      state.startupError = null;
+      const seq = ++authSessionSeq;
+      detachListeners();
+      if (!user) {
+        resetUserData();
+        state.user = null;
+        state.authReady = true;
+        notify();
+        onReady?.(null);
+        return;
+      }
 
     // Step 1: Firebase Auth succeeded — hold UI on role verification gate
     state.user = user;
@@ -335,8 +359,17 @@ export function startAuthListener(onReady) {
     if (isAdmin) {
       attachAdminListeners();
     }
-    onReady?.({ user, isSuperAdmin: isAdmin });
-  });
+      onReady?.({ user, isSuperAdmin: isAdmin });
+    },
+    (err) => {
+      settledOnce = true;
+      clearTimeout(authWatchdog);
+      console.error('Firebase Auth listener error:', err);
+      state.startupError = err?.message || 'Unable to connect to authentication service.';
+      state.authReady = true;
+      notify();
+    }
+  );
 }
 
 export async function loginWithEmail(email, password) {

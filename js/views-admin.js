@@ -58,7 +58,7 @@ function normalizeAdminTab(tab) {
 
 function makeLoaders() {
   const loadOverview = async (force = false) => {
-    if (!force && (state.adminOverview || state.adminLoading.overview)) return;
+    if (!force && (state.adminOverview || state.adminLoading.overview || state.adminError.overview)) return;
     state.adminLoading = { ...state.adminLoading, overview: true };
     state.adminError = { ...state.adminError, overview: '' };
     notify();
@@ -74,7 +74,7 @@ function makeLoaders() {
   };
 
   const loadUsers = async (force = false) => {
-    if (!force && (state.adminUsersData || state.adminLoading.users)) return;
+    if (!force && (state.adminUsersData || state.adminLoading.users || state.adminError.users)) return;
     const f = state.adminUserFilters || {};
     state.adminLoading = { ...state.adminLoading, users: true };
     state.adminError = { ...state.adminError, users: '' };
@@ -102,7 +102,7 @@ function makeLoaders() {
   };
 
   const loadRoles = async (force = false) => {
-    if (!force && (state.adminRolesLoaded || state.adminLoading.roles)) return;
+    if (!force && (state.adminRolesLoaded || state.adminLoading.roles || state.adminError.roles)) return;
     state.adminLoading = { ...state.adminLoading, roles: true };
     state.adminError = { ...state.adminError, roles: '' };
     notify();
@@ -119,7 +119,7 @@ function makeLoaders() {
   };
 
   const loadSecurity = async (force = false) => {
-    if (!force && (state.adminSecurity || state.adminLoading.security)) return;
+    if (!force && (state.adminSecurity || state.adminLoading.security || state.adminError.security)) return;
     state.adminLoading = { ...state.adminLoading, security: true };
     state.adminError = { ...state.adminError, security: '' };
     notify();
@@ -135,7 +135,7 @@ function makeLoaders() {
   };
 
   const loadAuditLogs = async (force = false) => {
-    if (!force && (state.adminAuditData || state.adminLoading.audit)) return;
+    if (!force && (state.adminAuditData || state.adminLoading.audit || state.adminError.audit)) return;
     const f = state.adminAuditFilters || {};
     state.adminLoading = { ...state.adminLoading, audit: true };
     state.adminError = { ...state.adminError, audit: '' };
@@ -535,7 +535,7 @@ function renderUsersSection(loaders) {
 
 // ---------- Main Control Center Shell ----------
 
-export function renderAdminView(actions) {
+export function renderAdminPanel(actions) {
   if (!state.isSuperAdmin) {
     return el('div', { className: 'card flex-col gap-3', style: { maxWidth: '520px', margin: '32px auto', textAlign: 'center' } }, [
       el('h2', { style: { margin: 0 }, text: 'Access Restricted' }),
@@ -608,3 +608,5 @@ export function renderAdminView(actions) {
     el('section', { className: 'adm-main', role: 'tabpanel' }, [mainPanel])
   ]);
 }
+
+export const renderAdminView = renderAdminPanel;

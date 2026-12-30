@@ -9,6 +9,7 @@ const listeners = new Set();
 
 export const state = {
   authReady: false,
+  startupError: null,
   claimVerifying: false,
   claimVerified: false,
   user: null,

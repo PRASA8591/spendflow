@@ -11,16 +11,20 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/theme.css?v=2.7.0" />
-  <link rel="stylesheet" href="css/app.css?v=2.7.0" />
-  <link rel="stylesheet" href="css/admin.css?v=2.7.0" />
+  <link rel="stylesheet" href="css/theme.css?v=2.7.1" />
+  <link rel="stylesheet" href="css/app.css?v=2.7.1" />
+  <link rel="stylesheet" href="css/admin.css?v=2.7.1" />
 </head>
 <body>
   <div id="app-root">
     <div class="loading-screen">
       <img class="brand-logo brand-logo-lg" src="assets/logo.jpg" alt="PrasaTek SpendFlow" />
       <div class="spinner" role="status" aria-label="Loading"></div>
-      <div class="text-sm text-muted">Loading PrasaTek SpendFlow…</div>
+      <div class="text-sm text-muted" id="boot-status">Loading PrasaTek SpendFlow…</div>
+      <div id="boot-fallback" style="display:none;margin-top:12px;max-width:360px;text-align:center;">
+        <div class="text-xs text-muted" style="margin-bottom:10px;">Startup is taking longer than expected. Please check your connection and try reloading.</div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="window.location.reload()">Retry</button>
+      </div>
     </div>
   </div>
   <noscript>
@@ -28,6 +32,16 @@
       PrasaTek SpendFlow requires JavaScript enabled to connect securely to Firebase and sync your financial data.
     </div>
   </noscript>
-  <script type="module" src="js/app.js?v=2.7.0"></script>
+  <script>
+    setTimeout(function () {
+      if (!window.__spendflowBooted) {
+        var el = document.getElementById('boot-fallback');
+        var st = document.getElementById('boot-status');
+        if (st) st.textContent = 'Unable to finish loading PrasaTek SpendFlow.';
+        if (el) el.style.display = 'block';
+      }
+    }, 12000);
+  </script>
+  <script type="module" src="js/app.js?v=2.7.1"></script>
 </body>
 </html>

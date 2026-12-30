@@ -1000,6 +1000,29 @@ function render() {
     return;
   }
 
+  if (state.startupError && !state.user) {
+    clearAndAppend(root, el('div', { className: 'loading-screen', style: { padding: '24px' } }, [
+      el('div', { className: 'card flex-col gap-3', style: { maxWidth: '460px', textAlign: 'center' } }, [
+        el('img', { className: 'brand-logo brand-logo-lg', src: 'assets/logo.jpg', alt: APP_META.name, style: { margin: '0 auto' } }),
+        el('h2', { style: { margin: 0 }, text: 'Startup Interrupted' }),
+        el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: state.startupError }),
+        el('div', { className: 'flex gap-2 justify-center wrap' }, [
+          el('button', { type: 'button', className: 'btn btn-primary', text: 'Retry', onClick: () => window.location.reload() }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline',
+            text: 'Continue to Sign In',
+            onClick: () => {
+              state.startupError = null;
+              notify();
+            }
+          })
+        ])
+      ])
+    ]), renderToasts());
+    return;
+  }
+
   // Suspended user gate (never locks out a verified Super Admin)
   if (state.user && !state.isSuperAdmin && state.directoryEntry?.accountStatus === 'suspended') {
     clearAndAppend(root, el('div', { className: 'loading-screen', style: { padding: '24px' } }, [
@@ -1137,6 +1160,16 @@ setInterval(() => {
     updateVerifyButtonsCountdown();
   }
 }, 1000);
+
+window.__spendflowBooted = true;
+window.addEventListener('unhandledrejection', (event) => {
+  if (!state.authReady) {
+    console.error('Startup unhandled rejection:', event.reason);
+    state.startupError = event.reason?.message || 'An unexpected error occurred while starting the application.';
+    state.authReady = true;
+    notify();
+  }
+});
 
 readRouteFromHash();
 subscribe(render);

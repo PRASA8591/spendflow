@@ -3,7 +3,10 @@
  * Calls protected backend endpoints with a live Firebase ID Token (never cached in localStorage).
  */
 
+import { API_BASE_URL } from './config.js';
 import { auth } from './firebase-service.js';
+
+const ADMIN_API_TIMEOUT_MS = 15000;
 
 async function adminPost(endpoint, payload = {}) {
   const user = auth.currentUser;
@@ -15,21 +18,31 @@ async function adminPost(endpoint, payload = {}) {
     throw new Error('Could not obtain a verified session token.');
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ADMIN_API_TIMEOUT_MS);
   let res;
   try {
-    res = await fetch(endpoint, {
+    res = await fetch(`${API_BASE_URL}${endpoint}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
         'X-Client-Platform': 'web-admin'
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: controller.signal
     });
-  } catch {
-    const err = new Error('Unable to reach the Admin API service. Check your connection or backend deployment.');
-    err.code = 'network_error';
-    throw err;
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    const out = new Error(
+      isTimeout
+        ? 'The Admin API request timed out. Please try again.'
+        : 'Unable to reach the Admin API service. Check your connection or backend deployment.'
+    );
+    out.code = isTimeout ? 'timeout' : 'network_error';
+    throw out;
+  } finally {
+    clearTimeout(timer);
   }
 
   let data = null;
