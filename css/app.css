@@ -260,56 +260,65 @@
 }
 
 .sidebar-footer {
-  padding: 10px 12px 12px;
+  padding: 10px 10px 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 0.78rem;
   color: var(--sidebar-muted);
 }
 
-.sidebar-signout-btn {
+.sidebar-status-row {
+  padding: 0 12px;
+}
+
+.sidebar .nav-item.sidebar-signout-btn {
   display: flex;
   width: 100%;
-  height: 36px;
-  min-height: 36px;
-  max-height: 40px;
-  padding: 0 10px;
-  gap: 10px;
-  border-radius: 10px;
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  padding: 0 12px;
+  gap: 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
   color: #FCA5A5;
-  font-size: 0.85rem;
-  font-weight: 600;
-  line-height: 1;
+  font-size: 0.9rem;
+  font-weight: 500;
+  line-height: 1.2;
   align-items: center;
   justify-content: flex-start;
+  box-sizing: border-box;
   overflow: hidden;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
-.sidebar-signout-btn svg {
+.sidebar .nav-item.sidebar-signout-btn .nav-icon {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.sidebar .nav-item.sidebar-signout-btn svg {
   width: 16px;
   height: 16px;
+  min-width: 16px;
+  min-height: 16px;
   max-width: 16px;
   max-height: 16px;
   flex: 0 0 16px;
   display: block;
 }
 
-.sidebar-signout-btn:hover,
-.sidebar-signout-btn:focus-visible {
+.sidebar .nav-item.sidebar-signout-btn:hover,
+.sidebar .nav-item.sidebar-signout-btn:focus-visible {
   background: rgba(239, 68, 68, 0.14);
   color: #FECACA;
   outline: none;
-}
-
-@media (max-width: 640px) {
-  .sidebar-signout-btn {
-    height: 38px;
-    min-height: 38px;
-    max-height: 40px;
-    padding: 0 10px;
-    font-size: 0.86rem;
-  }
 }
 
 .main-column {

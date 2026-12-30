@@ -837,12 +837,27 @@ function renderAppShell() {
         type: 'button',
         className: 'nav-item sidebar-signout-btn',
         'aria-label': 'Sign Out',
+        style: {
+          height: '44px',
+          minHeight: '44px',
+          maxHeight: '44px'
+        },
         onClick: confirmAndSignOut
       }, [
-        makeLogoutIcon(16),
+        el('span', {
+          className: 'nav-icon sidebar-signout-icon',
+          style: {
+            width: '20px',
+            height: '20px',
+            flex: '0 0 20px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          }
+        }, [makeLogoutIcon(16)]),
         el('span', { text: 'Sign Out' })
       ]),
-      el('div', { className: 'flex items-center justify-between' }, [
+      el('div', { className: 'sidebar-status-row flex items-center justify-between' }, [
         el('div', { className: 'flex items-center gap-2' }, [
           el('span', { className: `sync-dot ${dotClass}` }),
           el('span', { text: syncLabel })

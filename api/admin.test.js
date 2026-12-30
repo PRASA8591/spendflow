@@ -2,12 +2,16 @@
  * Unit tests for Super Admin promotion, claim preservation, and backend authorization guards.
  */
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createPromoteSuperAdminHandler } = require('./admin/promote-super-admin');
 const { createVerifyAdminAccessHandler } = require('./admin/verify-access');
 const {
   ALLOWED_BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_LOCK_COLLECTION,
+  BOOTSTRAP_LOCK_DOC_ID,
   verifyBootstrapSecret
 } = require('./_lib/adminPromotionService');
 const { hasSuperAdminClaim } = require('./_lib/verifyFirebaseToken');
@@ -34,6 +38,13 @@ function createFakeFirestore() {
   };
   return {
     _store: store,
+    async runTransaction(fn) {
+      const tx = {
+        async get(ref) { return ref.get(); },
+        set(ref, data, opts) { return ref.set(data, opts); }
+      };
+      return fn(tx);
+    },
     collection(col) {
       return {
         doc(id) { return makeRef(col, id); },
@@ -119,7 +130,7 @@ test('2. Promote endpoint handles header casing, duplicate headers, missing/inva
   let res = makeRes();
   await disabledHandler(makeReq({ body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL } }), res);
   assert.equal(res.statusCode, 503);
-  assert.equal(res.getHeader('x-spendflow-handler-version'), 'admin-promote-v2');
+  assert.equal(res.getHeader('x-spendflow-handler-version'), 'admin-promote-v3');
   assert.equal(res.json().error, 'bootstrap_secret_missing');
 
   // Missing secret header -> 403 missing_bootstrap_secret_header
@@ -248,10 +259,20 @@ test('3. Promote endpoint preserves unrelated custom claims and updates users/{u
   assert.equal(dirDoc.baseCurrency, 'LKR');
   assert.equal(dirDoc.createdAt, 'orig-ts');
 
+  // One-time lock persisted as initialized + disabled
+  const lockDoc = db._store.get(`${BOOTSTRAP_LOCK_COLLECTION}/${BOOTSTRAP_LOCK_DOC_ID}`);
+  assert.equal(lockDoc.initialized, true);
+  assert.equal(lockDoc.disabled, true);
+  assert.equal(lockDoc.status, 'completed');
+  assert.equal(lockDoc.targetUid, existingUid);
+  assert.equal(data.initialized, true);
+  assert.equal(data.oneTimeLockActive, true);
+  assert.ok(typeof data.disableInstructions === 'string' && data.disableInstructions.includes('ADMIN_BOOTSTRAP_DISABLED'));
+
   // Audit log appended
   const logs = Array.from(db._store.entries()).filter(([k]) => k.startsWith('auditLogs/'));
   assert.equal(logs.length, 1);
-  assert.equal(logs[0][1].action, 'ADMIN_ROLE_GRANT');
+  assert.equal(logs[0][1].action, 'ADMIN_BOOTSTRAP_INITIALIZED');
   assert.equal(logs[0][1].target, existingUid);
 });
 
@@ -300,4 +321,258 @@ test('4. verify-access enforces Firebase ID Token custom claims (never email-onl
   assert.equal(res.json().isSuperAdmin, true);
   assert.equal(res.json().role, 'superadmin');
   assert.equal(res.json().uid, 'uid_real_admin');
+});
+
+test('5. Repeated initialization is rejected by Firestore lock AND by existing Super Admin claims', async () => {
+  const db = createFakeFirestore();
+  let setClaimsCalls = 0;
+  let userClaims = { team: 'core' };
+
+  const auth = {
+    async getUserByEmail(email) {
+      assert.equal(email, ALLOWED_BOOTSTRAP_ADMIN_EMAIL);
+      return {
+        uid: 'uid_admin_once',
+        email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL,
+        emailVerified: true,
+        displayName: 'PrasaTek Admin',
+        customClaims: userClaims
+      };
+    },
+    async setCustomUserClaims(uid, claims) {
+      setClaimsCalls += 1;
+      userClaims = claims;
+    }
+  };
+
+  const handler = createPromoteSuperAdminHandler({
+    auth,
+    db,
+    env: { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET },
+    now: () => 1_735_500_000_000
+  });
+
+  // First call succeeds
+  let res = makeRes();
+  await handler(makeReq({ headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET }, body: {} }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(setClaimsCalls, 1);
+
+  // Second call is rejected with 409 already_initialized and never touches claims again
+  res = makeRes();
+  await handler(makeReq({ headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET }, body: {} }), res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.json().error, 'already_initialized');
+  assert.equal(setClaimsCalls, 1);
+
+  // Even on a fresh DB with no lock doc yet, already-initialized claims lock & return 409
+  const freshDb = createFakeFirestore();
+  const freshHandler = createPromoteSuperAdminHandler({
+    auth,
+    db: freshDb,
+    env: { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }
+  });
+  res = makeRes();
+  await freshHandler(makeReq({ headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET }, body: {} }), res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.json().error, 'already_initialized');
+  assert.equal(setClaimsCalls, 1);
+  assert.equal(freshDb._store.get(`${BOOTSTRAP_LOCK_COLLECTION}/${BOOTSTRAP_LOCK_DOC_ID}`).initialized, true);
+  assert.equal(freshDb._store.get(`${BOOTSTRAP_LOCK_COLLECTION}/${BOOTSTRAP_LOCK_DOC_ID}`).disabled, true);
+});
+
+test('6. Unauthorized/normal users cannot initialize or disable initialization', async () => {
+  const db = createFakeFirestore();
+  const auth = {
+    async verifyIdToken(token) {
+      if (token === 'normal-user-jwt') {
+        return { uid: 'uid_normal', email: 'normal@example.com', email_verified: true };
+      }
+      if (token === 'super-admin-jwt') {
+        return {
+          uid: 'uid_admin',
+          email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL,
+          email_verified: true,
+          admin: true,
+          superAdmin: true,
+          role: 'superadmin'
+        };
+      }
+      throw Object.assign(new Error('Invalid token'), { code: 'auth/argument-error' });
+    },
+    async getUserByEmail() { throw new Error('Should not be called for unauthorized caller'); },
+    async setCustomUserClaims() { throw new Error('Should not be called for unauthorized caller'); }
+  };
+
+  const handler = createPromoteSuperAdminHandler({
+    auth,
+    db,
+    env: { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }
+  });
+
+  // Normal user Bearer token trying to initialize -> 403 missing_bootstrap_secret_header
+  let res = makeRes();
+  await handler(makeReq({
+    headers: { authorization: 'Bearer normal-user-jwt' },
+    body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL }
+  }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'missing_bootstrap_secret_header');
+
+  // Even a Super Admin Bearer token without bootstrap secret cannot re-initialize
+  res = makeRes();
+  await handler(makeReq({
+    headers: { authorization: 'Bearer super-admin-jwt' },
+    body: { action: 'initialize' }
+  }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'missing_bootstrap_secret_header');
+
+  // Unauthenticated disable request -> 403 unauthorized_disable
+  res = makeRes();
+  await handler(makeReq({ body: { action: 'disable' } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'unauthorized_disable');
+
+  // Normal user Bearer token trying to disable -> 403 admin_required
+  res = makeRes();
+  await handler(makeReq({
+    headers: { authorization: 'Bearer normal-user-jwt' },
+    body: { action: 'disable' }
+  }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'admin_required');
+
+  // Unknown action rejected cleanly -> 400
+  res = makeRes();
+  await handler(makeReq({ body: { action: 'promote_anyone' } }), res);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.json().error, 'invalid_action');
+
+  // Verified Super Admin can permanently disable even after ADMIN_BOOTSTRAP_SECRET is removed
+  const handlerNoSecret = createPromoteSuperAdminHandler({ auth, db, env: {} });
+  res = makeRes();
+  await handlerNoSecret(makeReq({
+    headers: { authorization: 'Bearer super-admin-jwt' },
+    body: { action: 'disable', reason: 'post_setup_lockdown' }
+  }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().disabled, true);
+  assert.equal(db._store.get(`${BOOTSTRAP_LOCK_COLLECTION}/${BOOTSTRAP_LOCK_DOC_ID}`).disabled, true);
+
+  // After disable, even valid bootstrap secret is rejected (403 bootstrap_disabled)
+  res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET },
+    body: { action: 'initialize' }
+  }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'bootstrap_disabled');
+});
+
+test('7. ADMIN_BOOTSTRAP_DISABLED env kill-switch permanently blocks endpoint immediately', async () => {
+  const db = createFakeFirestore();
+  const auth = {
+    async getUserByEmail() { throw new Error('Must not touch Auth when disabled'); },
+    async setCustomUserClaims() { throw new Error('Must not touch Auth when disabled'); }
+  };
+
+  assert.equal(
+    verifyBootstrapSecret(BOOTSTRAP_SECRET, {
+      ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
+      ADMIN_BOOTSTRAP_DISABLED: 'true'
+    }).error,
+    'bootstrap_disabled'
+  );
+
+  const handler = createPromoteSuperAdminHandler({
+    auth,
+    db,
+    env: {
+      ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
+      ADMIN_BOOTSTRAP_DISABLED: 'true'
+    }
+  });
+
+  const res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET },
+    body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL }
+  }), res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.json().error, 'bootstrap_disabled');
+});
+
+test('8. Failed setCustomUserClaims releases pending lock so transient errors do not brick setup', async () => {
+  const db = createFakeFirestore();
+  let failOnce = true;
+
+  const auth = {
+    async getUserByEmail() {
+      return {
+        uid: 'uid_retry',
+        email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL,
+        emailVerified: true,
+        displayName: 'PrasaTek Admin',
+        customClaims: { existing: 'ok' }
+      };
+    },
+    async setCustomUserClaims(uid, claims) {
+      if (failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('Transient failure'), { code: 'internal-error' });
+      }
+      assert.equal(claims.existing, 'ok');
+      assert.equal(claims.role, 'superadmin');
+    }
+  };
+
+  const handler = createPromoteSuperAdminHandler({
+    auth,
+    db,
+    env: { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }
+  });
+
+  // First attempt fails -> lock released (status=failed, initialized=false, disabled=false)
+  let res = makeRes();
+  await handler(makeReq({ headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET }, body: {} }), res);
+  assert.equal(res.statusCode, 500);
+  const failedLock = db._store.get(`${BOOTSTRAP_LOCK_COLLECTION}/${BOOTSTRAP_LOCK_DOC_ID}`);
+  assert.equal(failedLock.initialized, false);
+  assert.equal(failedLock.disabled, false);
+  assert.equal(failedLock.status, 'failed');
+
+  // Retry succeeds and locks permanently
+  res = makeRes();
+  await handler(makeReq({ headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET }, body: {} }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(db._store.get(`${BOOTSTRAP_LOCK_COLLECTION}/${BOOTSTRAP_LOCK_DOC_ID}`).initialized, true);
+});
+
+test('9. Sidebar Sign Out button matches normal nav item sizing, alignment, and 16px icon with cache-busting', () => {
+  const root = path.resolve(__dirname, '..');
+  const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+
+  // CSS rules match .nav-item dimensions & constrain SVG to 16px inside 20px .nav-icon
+  assert.match(css, /\.sidebar-footer\s*\{[^}]*padding:\s*10px 10px 12px;/s);
+  assert.match(css, /\.sidebar\s+\.nav-item\.sidebar-signout-btn\s*\{[^}]*height:\s*44px;[^}]*min-height:\s*44px;[^}]*max-height:\s*44px;[^}]*padding:\s*0 12px;[^}]*gap:\s*12px;[^}]*border-radius:\s*12px;/s);
+  assert.match(css, /\.sidebar\s+\.nav-item\.sidebar-signout-btn\s+\.nav-icon\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;/s);
+  assert.match(css, /\.sidebar\s+\.nav-item\.sidebar-signout-btn\s+svg\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;[^}]*max-width:\s*16px;[^}]*max-height:\s*16px;/s);
+
+  // JS wraps 16px SVG inside .nav-icon matching normal nav items
+  assert.ok(appJs.includes("className: 'nav-item sidebar-signout-btn'"));
+  assert.ok(appJs.includes("className: 'nav-icon sidebar-signout-icon'"));
+  assert.ok(appJs.includes('makeLogoutIcon(16)'));
+  assert.ok(appJs.includes("height: '44px'"));
+
+  // Cache-busting version bumped in index.html
+  assert.ok(html.includes('css/theme.css?v=2.6.2'));
+  assert.ok(html.includes('css/app.css?v=2.6.2'));
+  assert.ok(html.includes('js/app.js?v=2.6.2'));
+
+  // Zero hardcoded bootstrap secrets or passwords in public web assets
+  assert.ok(!appJs.includes('ADMIN_BOOTSTRAP_SECRET'));
+  assert.ok(!html.includes('ADMIN_BOOTSTRAP_SECRET'));
 });
