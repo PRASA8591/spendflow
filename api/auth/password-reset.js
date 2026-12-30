@@ -32,11 +32,13 @@ function createPasswordResetHandler(deps = {}) {
       return;
     }
 
+    const env = deps.env || process.env;
+
     // Optional Bearer token (for signed-in user or admin-initiated resets)
     let authUser = null;
     if (req.headers?.authorization || req.headers?.Authorization) {
       try {
-        authUser = await verifyFirebaseRequest(req, { authOverride: deps.auth || null, checkRevoked: true });
+        authUser = await verifyFirebaseRequest(req, { authOverride: deps.auth || null, checkRevoked: true, env });
       } catch (err) {
         sendJson(res, err.statusCode || 401, { ok: false, error: err.code || 'unauthorized', message: err.message });
         return;
@@ -49,10 +51,21 @@ function createPasswordResetHandler(deps = {}) {
       return;
     }
 
-    const admin = deps.auth && deps.db
-      ? { auth: deps.auth, db: deps.db, FieldValue: deps.FieldValue || null }
-      : getFirebaseAdmin();
-    const env = deps.env || process.env;
+    let admin;
+    try {
+      admin = deps.auth && deps.db
+        ? { auth: deps.auth, db: deps.db, FieldValue: deps.FieldValue || null }
+        : getFirebaseAdmin({ env });
+    } catch (initErr) {
+      console.error(`[API:password-reset] Firebase Admin SDK unavailable (code=${initErr?.code || initErr?.name || 'unknown'})`);
+      sendJson(res, 503, {
+        ok: false,
+        emailAccepted: false,
+        error: 'server_auth_unconfigured',
+        message: 'Email verification service is temporarily unavailable. Please try again later.'
+      });
+      return;
+    }
     const nowMs = typeof deps.now === 'function' ? deps.now() : Date.now();
     const ip = getClientIp(req);
 

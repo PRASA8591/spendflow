@@ -11,6 +11,13 @@ const { createSendVerificationHandler } = require('./auth/send-verification');
 const { createPasswordResetHandler } = require('./auth/password-reset');
 const { sendViaAppsScript } = require('./_lib/appsScriptMailer');
 const { hashKey, hashOtp } = require('./_lib/otpService');
+const {
+  EXPECTED_PROJECT_ID,
+  FirebaseAdminConfigError,
+  getFirebaseAdmin,
+  isGcpManagedRuntime,
+  parseServiceAccountFromEnv
+} = require('./_lib/firebaseAdmin');
 
 const TEST_ENV = {
   GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/test-deploy-id/exec',
@@ -543,4 +550,129 @@ test('16. Newly registered unverified user token succeeds and sends hashed OTP v
   assert.equal(sent[0].body.secret, TEST_ENV.GOOGLE_APPS_SCRIPT_SHARED_SECRET);
   assert.equal(auth._updatedUsers.size, 0);
 });
+
+const FAKE_PEM_ESCAPED = '-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\\n-----END PRIVATE KEY-----\\n';
+const FAKE_PEM_DOUBLE_ESCAPED = '-----BEGIN PRIVATE KEY-----\\\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\\\\n-----END PRIVATE KEY-----\\\\n';
+
+test('17. Firebase Admin SDK refuses metadata-server fallback on Vercel and validates credentials strictly', () => {
+  let appDefaultCalled = false;
+  let initCalls = 0;
+  let certArgs = null;
+  const fakeApps = [];
+
+  const makeFakeSdk = () => ({
+    getApps: () => fakeApps,
+    cert: (cfg) => {
+      certArgs = cfg;
+      return { type: 'cert', ...cfg };
+    },
+    applicationDefault: () => {
+      appDefaultCalled = true;
+      return { type: 'adc' };
+    },
+    initializeApp: (cfg) => {
+      initCalls += 1;
+      const app = { name: '[DEFAULT]', options: cfg };
+      fakeApps.push(app);
+      return app;
+    },
+    getAuth: (app) => ({ _app: app, verifyIdToken: async () => ({}) }),
+    getFirestore: (app, dbId) => ({ _app: app, _dbId: dbId }),
+    FieldValue: { serverTimestamp: () => 'TS' }
+  });
+
+  // Missing creds on Vercel MUST throw instead of calling applicationDefault()
+  assert.equal(isGcpManagedRuntime({ VERCEL: '1', GOOGLE_APPLICATION_CREDENTIALS: '/tmp/fake.json' }), false);
+  assert.throws(
+    () => getFirebaseAdmin({ env: { VERCEL: '1', VERCEL_ENV: 'production' }, adminSdk: makeFakeSdk() }),
+    (err) => err instanceof FirebaseAdminConfigError && err.code === 'firebase_admin_missing_credentials' && err.statusCode === 503
+  );
+  assert.equal(appDefaultCalled, false);
+  assert.equal(initCalls, 0);
+
+  // Partial individual env vars MUST throw firebase_admin_incomplete_credentials
+  assert.throws(
+    () => parseServiceAccountFromEnv({ FIREBASE_CLIENT_EMAIL: 'svc@spendwise-63ade.iam.gserviceaccount.com' }),
+    (err) => err instanceof FirebaseAdminConfigError && err.code === 'firebase_admin_incomplete_credentials'
+  );
+
+  // Invalid JSON MUST throw firebase_admin_invalid_json
+  assert.throws(
+    () => parseServiceAccountFromEnv({ FIREBASE_SERVICE_ACCOUNT_JSON: '{not-valid-json' }),
+    (err) => err instanceof FirebaseAdminConfigError && err.code === 'firebase_admin_invalid_json'
+  );
+
+  // Wrong project ID MUST throw firebase_admin_project_mismatch
+  assert.throws(
+    () => parseServiceAccountFromEnv({
+      FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+        project_id: 'other-project-id',
+        client_email: 'firebase-adminsdk@other-project-id.iam.gserviceaccount.com',
+        private_key: FAKE_PEM_ESCAPED
+      })
+    }),
+    (err) => err instanceof FirebaseAdminConfigError && err.code === 'firebase_admin_project_mismatch'
+  );
+
+  // Missing PEM markers MUST throw firebase_admin_invalid_private_key
+  assert.throws(
+    () => parseServiceAccountFromEnv({
+      FIREBASE_PROJECT_ID: EXPECTED_PROJECT_ID,
+      FIREBASE_CLIENT_EMAIL: 'firebase-adminsdk@spendwise-63ade.iam.gserviceaccount.com',
+      FIREBASE_PRIVATE_KEY: 'not-a-pem-key'
+    }),
+    (err) => err instanceof FirebaseAdminConfigError && err.code === 'firebase_admin_invalid_private_key'
+  );
+
+  // Valid FIREBASE_SERVICE_ACCOUNT_JSON initializes with cert({ projectId, clientEmail, privateKey }) and real newlines
+  const jsonEnv = {
+    VERCEL: '1',
+    FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      project_id: EXPECTED_PROJECT_ID,
+      client_email: 'firebase-adminsdk@spendwise-63ade.iam.gserviceaccount.com',
+      private_key: FAKE_PEM_ESCAPED
+    })
+  };
+  const sdk = makeFakeSdk();
+  getFirebaseAdmin({ env: jsonEnv, adminSdk: sdk });
+  assert.equal(initCalls, 1);
+  assert.equal(certArgs.projectId, EXPECTED_PROJECT_ID);
+  assert.equal(certArgs.clientEmail, 'firebase-adminsdk@spendwise-63ade.iam.gserviceaccount.com');
+  assert.ok(certArgs.privateKey.includes('-----BEGIN PRIVATE KEY-----\nMIIEvQIB'));
+  assert.ok(!certArgs.privateKey.includes('\\n'));
+
+  // Calling again reuses the existing Firebase Admin app instance (never initializes a duplicate app)
+  getFirebaseAdmin({ env: jsonEnv, adminSdk: sdk });
+  assert.equal(initCalls, 1);
+  assert.equal(appDefaultCalled, false);
+});
+
+test('18. Separate Vercel env vars with surrounding quotes and double-escaped newlines parse cleanly', () => {
+  const parsed = parseServiceAccountFromEnv({
+    FIREBASE_PROJECT_ID: `"${EXPECTED_PROJECT_ID}"`,
+    FIREBASE_CLIENT_EMAIL: '"firebase-adminsdk@spendwise-63ade.iam.gserviceaccount.com"',
+    FIREBASE_PRIVATE_KEY: `"${FAKE_PEM_DOUBLE_ESCAPED}"`
+  });
+  assert.equal(parsed.source, 'env_vars');
+  assert.equal(parsed.credentials.projectId, EXPECTED_PROJECT_ID);
+  assert.equal(parsed.credentials.clientEmail, 'firebase-adminsdk@spendwise-63ade.iam.gserviceaccount.com');
+  assert.ok(parsed.credentials.privateKey.includes('-----BEGIN PRIVATE KEY-----\nMIIEvQIB'));
+  assert.ok(!parsed.credentials.privateKey.includes('\\n'));
+});
+
+test('19. request-otp returns 503 server_auth_unconfigured (not 401) when Vercel Admin creds are missing', async () => {
+  const handler = createRequestOtpHandler({
+    env: { ...TEST_ENV, VERCEL: '1', VERCEL_ENV: 'production' },
+    fetchImpl: async () => { throw new Error('Should not call Apps Script'); },
+    now: () => 1_735_300_000_000
+  });
+  const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJ1aWQiOiJuZXdfdXNlciJ9.c2lnbmF0dXJl';
+  const res = makeRes();
+  await handler(makeReq({ headers: { authorization: `Bearer ${jwt}` }, body: {} }), res);
+  assert.equal(res.statusCode, 503);
+  const body = res.json();
+  assert.equal(body.error, 'server_auth_unconfigured');
+  assert.ok(!/private_key|service account|default credentials|firebase id token/i.test(body.message));
+});
+
 

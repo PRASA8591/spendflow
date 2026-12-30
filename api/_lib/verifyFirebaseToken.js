@@ -70,15 +70,16 @@ function extractBearerToken(req) {
   return token;
 }
 
-async function verifyFirebaseRequest(req, { authOverride = null, checkRevoked = true } = {}) {
+async function verifyFirebaseRequest(req, { authOverride = null, checkRevoked = true, env = process.env } = {}) {
   const token = extractBearerToken(req);
 
   let auth = authOverride;
   if (!auth) {
     try {
-      auth = getFirebaseAdmin().auth;
+      auth = getFirebaseAdmin({ env }).auth;
     } catch (initErr) {
-      console.error(`[AuthVerify] Server Admin SDK init error: ${initErr?.code || initErr?.name || 'unknown'}`);
+      const code = initErr?.code || initErr?.name || 'unknown';
+      console.error(`[AuthVerify] Firebase Admin SDK unavailable (code=${code})`);
       throw new AuthTokenError(
         'server_auth_unconfigured',
         'Email verification service is temporarily unavailable. Please try again later.',
@@ -101,27 +102,33 @@ async function verifyFirebaseRequest(req, { authOverride = null, checkRevoked = 
       );
     }
     if (code.includes('expired')) {
+      console.warn('[AuthVerify] Token verification failed (reason=token_expired)');
       throw new AuthTokenError('token_expired', 'Your session expired. Please sign in again and try once more.', 401);
     }
     if (code.includes('revoked')) {
+      console.warn('[AuthVerify] Token verification failed (reason=token_revoked)');
       throw new AuthTokenError('token_revoked', 'Your session has ended. Please sign in again to continue.', 401);
     }
     if (code.includes('disabled')) {
+      console.warn('[AuthVerify] Token verification failed (reason=user_disabled)');
       throw new AuthTokenError('user_disabled', 'This account has been disabled.', 403);
     }
-    console.warn(`[AuthVerify] Token rejected: ${err?.code || 'invalid_token'}`);
+    console.warn(`[AuthVerify] Token verification failed (reason=${err?.code || 'invalid_token'})`);
     throw new AuthTokenError('invalid_token', 'Your sign-in session could not be verified. Please sign in again.', 401);
   }
 
   if (!decoded || typeof decoded.uid !== 'string' || !decoded.uid.trim()) {
+    console.warn('[AuthVerify] Token verification failed (reason=missing_uid)');
     throw new AuthTokenError('invalid_token', 'Your sign-in session could not be verified. Please sign in again.', 401);
   }
 
   const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
+  const emailVerified = Boolean(decoded.email_verified);
+  console.info(`[AuthVerify] Token verification succeeded (uid=${decoded.uid.slice(0, 6)}…, emailVerified=${emailVerified})`);
   return {
     uid: decoded.uid,
     email,
-    emailVerified: Boolean(decoded.email_verified),
+    emailVerified,
     claims: decoded
   };
 }

@@ -158,6 +158,7 @@ async function sendViaAppsScript(
   const cfg = getAppsScriptConfig(env);
   if (!cfg.configured) {
     const reason = cfg.urlError || 'GOOGLE_APPS_SCRIPT_SHARED_SECRET is not configured.';
+    console.error(`[AppsScript] Email service not configured (type=${type}, hasUrl=${!cfg.urlError}, hasSecret=${cfg.hasSecret})`);
     await logDeliverySafe(db, FieldValue, {
       type, to: cleanTo, accepted: false, statusCode: null, errorSummary: reason, actorUid
     });
@@ -170,6 +171,7 @@ async function sendViaAppsScript(
   }
 
   if (typeof fetchImpl !== 'function') {
+    console.error('[AppsScript] Server HTTP client unavailable.');
     return {
       accepted: false,
       errorCode: 'fetch_unavailable',
@@ -208,6 +210,7 @@ async function sendViaAppsScript(
     const accepted = response.ok && Boolean(parsed && (parsed.ok === true || parsed.success === true));
 
     if (accepted) {
+      console.info(`[AppsScript] Email accepted (type=${type}, to=${maskEmail(cleanTo)}, status=${response.status})`);
       await logDeliverySafe(db, FieldValue, {
         type,
         to: cleanTo,
@@ -240,6 +243,7 @@ async function sendViaAppsScript(
       reason = 'Daily email sending quota reached. Please try again later.';
     }
 
+    console.warn(`[AppsScript] Email sending failed (type=${type}, to=${maskEmail(cleanTo)}, status=${response.status}, errorCode=${errorCode})`);
     await logDeliverySafe(db, FieldValue, {
       type, to: cleanTo, accepted: false, statusCode: response.status, errorSummary: reason, actorUid
     });
@@ -251,6 +255,7 @@ async function sendViaAppsScript(
     const reason = isTimeout
       ? 'Email gateway request timed out. Please try again later.'
       : 'Email gateway is temporarily unavailable.';
+    console.error(`[AppsScript] Request failed (type=${type}, to=${maskEmail(cleanTo)}, errorCode=${errorCode})`);
     await logDeliverySafe(db, FieldValue, {
       type, to: cleanTo, accepted: false, statusCode: null, errorSummary: reason, actorUid
     });

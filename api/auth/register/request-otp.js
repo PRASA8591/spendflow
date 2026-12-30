@@ -39,9 +39,11 @@ function createRequestOtpHandler(deps = {}) {
       return;
     }
 
+    const env = deps.env || process.env;
+
     let authUser;
     try {
-      authUser = await verifyFirebaseRequest(req, { authOverride: deps.auth || null, checkRevoked: true });
+      authUser = await verifyFirebaseRequest(req, { authOverride: deps.auth || null, checkRevoked: true, env });
     } catch (err) {
       const status = err instanceof AuthTokenError ? err.statusCode : 401;
       sendJson(res, status, { ok: false, error: err.code || 'unauthorized', message: err.message });
@@ -78,8 +80,19 @@ function createRequestOtpHandler(deps = {}) {
       return;
     }
 
-    const admin = deps.db ? { db: deps.db, FieldValue: deps.FieldValue || null } : getFirebaseAdmin();
-    const env = deps.env || process.env;
+    let admin;
+    try {
+      admin = deps.db ? { db: deps.db, FieldValue: deps.FieldValue || null } : getFirebaseAdmin({ env });
+    } catch (initErr) {
+      console.error(`[API:request-otp] Firebase Admin SDK unavailable (code=${initErr?.code || initErr?.name || 'unknown'})`);
+      sendJson(res, 503, {
+        ok: false,
+        emailAccepted: false,
+        error: 'server_auth_unconfigured',
+        message: 'Email verification service is temporarily unavailable. Please try again later.'
+      });
+      return;
+    }
     const nowMs = typeof deps.now === 'function' ? deps.now() : Date.now();
     const ip = getClientIp(req);
 
