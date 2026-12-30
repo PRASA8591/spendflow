@@ -44,6 +44,17 @@ export const state = {
   adminTab: 'overview',
   adminUserSearch: '',
   adminUserPage: 0,
+  adminOverview: null,
+  adminUsersData: null,
+  adminUserFilters: { search: '', roleFilter: 'all', statusFilter: 'all', sortBy: 'createdAt', sortDir: 'desc', page: 0, pageSize: 15 },
+  adminRoles: [],
+  adminRolesLoaded: false,
+  adminSelectedRoleId: 'admin',
+  adminSecurity: null,
+  adminAuditData: null,
+  adminAuditFilters: { search: '', actionFilter: 'ALL', page: 0, pageSize: 20 },
+  adminLoading: { overview: false, users: false, roles: false, security: false, audit: false },
+  adminError: { overview: '', users: '', roles: '', security: '', audit: '' },
   // Filters
   txSearch: '',
   txTypeFilter: 'all',
@@ -164,6 +175,17 @@ export function resetUserData() {
   state.adminTab = 'overview';
   state.adminUserSearch = '';
   state.adminUserPage = 0;
+  state.adminOverview = null;
+  state.adminUsersData = null;
+  state.adminUserFilters = { search: '', roleFilter: 'all', statusFilter: 'all', sortBy: 'createdAt', sortDir: 'desc', page: 0, pageSize: 15 };
+  state.adminRoles = [];
+  state.adminRolesLoaded = false;
+  state.adminSelectedRoleId = 'admin';
+  state.adminSecurity = null;
+  state.adminAuditData = null;
+  state.adminAuditFilters = { search: '', actionFilter: 'ALL', page: 0, pageSize: 20 };
+  state.adminLoading = { overview: false, users: false, roles: false, security: false, audit: false };
+  state.adminError = { overview: '', users: '', roles: '', security: '', audit: '' };
   state.txPage = 1;
   state.syncStatus = 'connecting';
   state.syncError = null;

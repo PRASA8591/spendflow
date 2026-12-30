@@ -976,7 +976,8 @@ function renderAppShell() {
 function renderToasts() {
   if (!state.toasts.length) return null;
   return el('div', { className: 'toast-stack' }, state.toasts.map((t) => el('div', {
-    className: `toast ${t.type === 'error' ? 'error' : t.type === 'warn' ? 'warn' : ''}`,
+    className: `toast ${t.type === 'error' ? 'error' : t.type === 'warn' ? 'warn' : t.type === 'info' ? 'info' : ''}`,
+    role: t.type === 'error' ? 'alert' : 'status',
     text: t.message
   })));
 }

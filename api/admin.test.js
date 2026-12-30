@@ -572,9 +572,10 @@ test('9. Sidebar Sign Out button matches normal nav item sizing, alignment, and 
   assert.ok(appJs.includes("height: '44px'"));
 
   // Cache-busting version bumped in index.html
-  assert.ok(html.includes('css/theme.css?v=2.6.3'));
-  assert.ok(html.includes('css/app.css?v=2.6.3'));
-  assert.ok(html.includes('js/app.js?v=2.6.3'));
+  assert.ok(html.includes('css/theme.css?v=2.7.0'));
+  assert.ok(html.includes('css/app.css?v=2.7.0'));
+  assert.ok(html.includes('css/admin.css?v=2.7.0'));
+  assert.ok(html.includes('js/app.js?v=2.7.0'));
 
   // Zero hardcoded bootstrap secrets or passwords in public web assets
   assert.ok(!appJs.includes('ADMIN_BOOTSTRAP_SECRET'));

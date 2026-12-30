@@ -484,9 +484,15 @@ service cloud.firestore {
       allow create: if isSuperAdmin() &&
                        isValidId(logId) &&
                        incoming().keys().hasAll(['actorUid', 'action', 'target', 'summary', 'createdAt']) &&
-                       incoming().keys().hasOnly(['actorUid', 'actorEmail', 'action', 'target', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorEmail', 'action', 'target', 'summary', 'previousValue', 'newValue', 'details', 'createdAt']) &&
                        isValidAuditLog(incoming());
       allow update, delete: if false;
+    }
+
+    // RBAC role definitions (Super Admin read-only; managed strictly via Firebase Admin SDK backend)
+    match /adminRoles/{roleId} {
+      allow list, get: if isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
     // Server-written email delivery diagnostics (Super Admin read-only; zero client writes)
