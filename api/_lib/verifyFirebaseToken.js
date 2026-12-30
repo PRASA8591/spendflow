@@ -133,10 +133,36 @@ async function verifyFirebaseRequest(req, { authOverride = null, checkRevoked = 
   };
 }
 
+function hasSuperAdminClaim(claims) {
+  if (!claims || typeof claims !== 'object') return false;
+  const role = typeof claims.role === 'string' ? claims.role.trim().toLowerCase() : '';
+  return (
+    claims.admin === true ||
+    claims.superAdmin === true ||
+    role === 'superadmin' ||
+    role === 'super_admin'
+  );
+}
+
+async function verifySuperAdminRequest(req, options = {}) {
+  const authUser = await verifyFirebaseRequest(req, options);
+  if (!hasSuperAdminClaim(authUser.claims)) {
+    console.warn(`[AuthVerify] Admin access denied (uid=${authUser.uid.slice(0, 6)}…, reason=missing_admin_claim)`);
+    throw new AuthTokenError(
+      'admin_required',
+      'Administrator access is required for this action.',
+      403
+    );
+  }
+  return authUser;
+}
+
 module.exports = {
   AuthTokenError,
   extractBearerToken,
   isLikelyJwt,
   isServerCredentialError,
-  verifyFirebaseRequest
+  hasSuperAdminClaim,
+  verifyFirebaseRequest,
+  verifySuperAdminRequest
 };

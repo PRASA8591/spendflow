@@ -774,12 +774,14 @@ function renderAppShell() {
     await logoutUser();
   };
 
-  const makeLogoutIcon = () => {
+  const makeLogoutIcon = (size = 16) => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '2.2');
+    svg.setAttribute('stroke-width', '2.1');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     svg.setAttribute('aria-hidden', 'true');
@@ -817,11 +819,11 @@ function renderAppShell() {
     el('div', { className: 'sidebar-footer flex-col gap-2' }, [
       el('button', {
         type: 'button',
-        className: 'nav-item',
-        style: { color: '#FCA5A5', minHeight: '38px', padding: '0 8px' },
+        className: 'nav-item sidebar-signout-btn',
+        'aria-label': 'Sign Out',
         onClick: confirmAndSignOut
       }, [
-        makeLogoutIcon(),
+        makeLogoutIcon(16),
         el('span', { text: 'Sign Out' })
       ]),
       el('div', { className: 'flex items-center justify-between' }, [
@@ -873,7 +875,7 @@ function renderAppShell() {
         title: 'Sign Out',
         onClick: confirmAndSignOut
       }, [
-        makeLogoutIcon(),
+        makeLogoutIcon(14),
         el('span', { className: 'topbar-signout-label', text: 'Sign Out' })
       ])
     ])

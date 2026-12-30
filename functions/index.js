@@ -82,9 +82,14 @@ exports.setUserRole = onCall(async (request) => {
   }
 
   const auth = getAuth();
+  const targetUser = await auth.getUser(targetUid);
+  const existingClaims =
+    targetUser.customClaims && typeof targetUser.customClaims === 'object'
+      ? { ...targetUser.customClaims }
+      : {};
   const nextClaims = makeAdmin
-    ? { admin: true, superAdmin: true, role: 'superadmin' }
-    : { admin: false, superAdmin: false, role: 'user' };
+    ? { ...existingClaims, admin: true, superAdmin: true, role: 'superadmin' }
+    : { ...existingClaims, admin: false, superAdmin: false, role: 'user' };
 
   await auth.setCustomUserClaims(targetUid, nextClaims);
   await auth.revokeRefreshTokens(targetUid);

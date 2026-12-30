@@ -519,7 +519,7 @@ function renderClaimsTab() {
   const suspendedCount = users.filter((u) => u.accountStatus === 'suspended').length;
   const mustChangeCount = users.filter((u) => u.mustChangePassword === true).length;
   const degradedSyncCount = users.filter((u) => u.syncHealth === 'degraded').length;
-  const setupCmd = 'GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccountKey.json node scripts/set-super-admin.mjs admin@prasatek.lk --bootstrap';
+  const setupCmd = 'GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccountKey.json node scripts/set-super-admin.mjs admin@prasatek.lk';
   const sourceLabel = state.roleSource === 'both'
     ? 'Custom Claim + Firestore users/{uid}'
     : state.roleSource === 'firestore_user_doc'
