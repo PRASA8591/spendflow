@@ -24,35 +24,70 @@ function hashDigest(value) {
   return crypto.createHash('sha256').update(String(value ?? ''), 'utf8').digest();
 }
 
+function isWrappedInQuotes(value) {
+  return (
+    typeof value === 'string' &&
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+  );
+}
+
 function verifyBootstrapSecret(providedSecret, env = process.env) {
-  const configured = String(env.ADMIN_BOOTSTRAP_SECRET || '').trim();
+  const rawConfigured = env.ADMIN_BOOTSTRAP_SECRET;
+  const configured = typeof rawConfigured === 'string' ? rawConfigured.trim() : '';
+
+  if (!configured) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'bootstrap_secret_missing',
+      message: 'One-time admin promotion endpoint is disabled because ADMIN_BOOTSTRAP_SECRET is not configured on the server.',
+      diagnostic: { reason: 'bootstrap_secret_missing' }
+    };
+  }
+
   if (configured.length < MIN_BOOTSTRAP_SECRET_LENGTH) {
     return {
       ok: false,
       statusCode: 503,
-      error: 'bootstrap_disabled',
-      message: 'One-time admin promotion endpoint is disabled.'
+      error: 'bootstrap_secret_too_short',
+      message: `One-time admin promotion endpoint is disabled because ADMIN_BOOTSTRAP_SECRET must be at least ${MIN_BOOTSTRAP_SECRET_LENGTH} characters.`,
+      diagnostic: { reason: 'bootstrap_secret_too_short', minLength: MIN_BOOTSTRAP_SECRET_LENGTH }
     };
   }
-  const provided = String(providedSecret || '').trim();
+
+  const provided = typeof providedSecret === 'string' ? providedSecret.trim() : '';
   if (!provided) {
     return {
       ok: false,
       statusCode: 403,
-      error: 'forbidden',
-      message: 'You are not authorized to run this action.'
+      error: 'missing_bootstrap_secret_header',
+      message: 'Missing X-Admin-Bootstrap-Secret header.',
+      diagnostic: {
+        reason: 'missing_bootstrap_secret_header',
+        headerPresent: false
+      }
     };
   }
+
   const a = hashDigest(configured);
   const b = hashDigest(provided);
   if (!crypto.timingSafeEqual(a, b)) {
     return {
       ok: false,
       statusCode: 403,
-      error: 'forbidden',
-      message: 'You are not authorized to run this action.'
+      error: 'invalid_bootstrap_secret',
+      message: 'The provided X-Admin-Bootstrap-Secret does not match the server configuration.',
+      diagnostic: {
+        reason: 'invalid_bootstrap_secret',
+        headerPresent: true,
+        lengthMatches: configured.length === provided.length,
+        configuredWrappedInQuotes: isWrappedInQuotes(configured),
+        providedWrappedInQuotes: isWrappedInQuotes(provided)
+      }
     };
   }
+
   return { ok: true };
 }
 

@@ -63,15 +63,38 @@ function makeReq({ method = 'POST', headers = {}, body = {} } = {}) {
   return { method, headers, body };
 }
 
-test('1. Bootstrap secret check disables route when unset and rejects invalid secrets', () => {
-  assert.equal(verifyBootstrapSecret('anything', {}).statusCode, 503);
-  assert.equal(verifyBootstrapSecret('too-short', { ADMIN_BOOTSTRAP_SECRET: 'short' }).statusCode, 503);
-  assert.equal(verifyBootstrapSecret('', { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }).statusCode, 403);
-  assert.equal(verifyBootstrapSecret('wrong-secret-value-at-least-32-chars', { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }).statusCode, 403);
+test('1. Bootstrap secret check returns safe diagnostic codes without leaking secrets', () => {
+  const missingEnv = verifyBootstrapSecret('anything', {});
+  assert.equal(missingEnv.statusCode, 503);
+  assert.equal(missingEnv.error, 'bootstrap_secret_missing');
+
+  const shortEnv = verifyBootstrapSecret('too-short', { ADMIN_BOOTSTRAP_SECRET: 'short' });
+  assert.equal(shortEnv.statusCode, 503);
+  assert.equal(shortEnv.error, 'bootstrap_secret_too_short');
+
+  const missingHdr = verifyBootstrapSecret('', { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET });
+  assert.equal(missingHdr.statusCode, 403);
+  assert.equal(missingHdr.error, 'missing_bootstrap_secret_header');
+  assert.equal(missingHdr.diagnostic.headerPresent, false);
+
+  const wrongSecret = verifyBootstrapSecret('wrong-secret-value-at-least-32-chars', { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET });
+  assert.equal(wrongSecret.statusCode, 403);
+  assert.equal(wrongSecret.error, 'invalid_bootstrap_secret');
+  assert.equal(wrongSecret.diagnostic.headerPresent, true);
+  assert.equal(wrongSecret.diagnostic.lengthMatches, false);
+  assert.ok(!wrongSecret.message.includes(BOOTSTRAP_SECRET));
+
+  const wrappedCfg = verifyBootstrapSecret(BOOTSTRAP_SECRET, { ADMIN_BOOTSTRAP_SECRET: `"${BOOTSTRAP_SECRET}"` });
+  assert.equal(wrappedCfg.statusCode, 403);
+  assert.equal(wrappedCfg.error, 'invalid_bootstrap_secret');
+  assert.equal(wrappedCfg.diagnostic.configuredWrappedInQuotes, true);
+  assert.equal(wrappedCfg.diagnostic.providedWrappedInQuotes, false);
+
   assert.equal(verifyBootstrapSecret(BOOTSTRAP_SECRET, { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }).ok, true);
+  assert.equal(verifyBootstrapSecret(`  ${BOOTSTRAP_SECRET}  `, { ADMIN_BOOTSTRAP_SECRET: ` ${BOOTSTRAP_SECRET}\n` }).ok, true);
 });
 
-test('2. Promote endpoint rejects normal users, arbitrary emails, and missing accounts', async () => {
+test('2. Promote endpoint handles header casing, duplicate headers, missing/invalid secrets, arbitrary emails, and missing accounts', async () => {
   const db = createFakeFirestore();
   const auth = {
     async getUserByEmail(email) {
@@ -91,21 +114,58 @@ test('2. Promote endpoint rejects normal users, arbitrary emails, and missing ac
     env: { ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET }
   });
 
-  // Missing secret header -> 403
+  // Missing env var -> 503 bootstrap_secret_missing
+  const disabledHandler = createPromoteSuperAdminHandler({ auth, db, env: {} });
   let res = makeRes();
+  await disabledHandler(makeReq({ body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL } }), res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.json().error, 'bootstrap_secret_missing');
+
+  // Missing secret header -> 403 missing_bootstrap_secret_header
+  res = makeRes();
   await handler(makeReq({ body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL } }), res);
   assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'missing_bootstrap_secret_header');
 
-  // Arbitrary target email -> 403
+  // Invalid secret header -> 403 invalid_bootstrap_secret (no secret echoed)
   res = makeRes();
   await handler(makeReq({
-    headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET },
+    headers: { 'X-Admin-Bootstrap-Secret': 'wrong-secret-value-at-least-32-chars' },
+    body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL }
+  }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.json().error, 'invalid_bootstrap_secret');
+  assert.ok(!res.bodyText.includes(BOOTSTRAP_SECRET));
+
+  // Duplicate conflicting headers -> 400 duplicate_bootstrap_secret_header
+  res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-admin-bootstrap-secret': [BOOTSTRAP_SECRET, 'other'] },
+    body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL }
+  }), res);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.json().error, 'duplicate_bootstrap_secret_header');
+
+  // Arbitrary target email -> 403 forbidden_target_email (even with mixed-case header)
+  res = makeRes();
+  await handler(makeReq({
+    headers: { 'X-Admin-Bootstrap-Secret': BOOTSTRAP_SECRET },
     body: { email: 'normal@example.com' }
   }), res);
   assert.equal(res.statusCode, 403);
   assert.equal(res.json().error, 'forbidden_target_email');
 
-  // Missing Firebase Auth record -> 404
+  // Web Fetch Headers instance supported cleanly
+  res = makeRes();
+  await handler({
+    method: 'POST',
+    headers: new Headers({ 'X-Admin-Bootstrap-Secret': BOOTSTRAP_SECRET }),
+    body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL }
+  }, res);
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.json().error, 'admin_user_not_found');
+
+  // Missing Firebase Auth record with lowercase header -> 404
   res = makeRes();
   await handler(makeReq({
     headers: { 'x-admin-bootstrap-secret': BOOTSTRAP_SECRET },

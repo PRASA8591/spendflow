@@ -19,20 +19,54 @@ const {
   promoteExistingSuperAdmin
 } = require('../_lib/adminPromotionService');
 
+function readSingleHeader(req, headerName) {
+  const target = headerName.toLowerCase();
+  const headers = req?.headers;
+  if (!headers) return { value: '', duplicate: false };
+
+  if (typeof headers.get === 'function') {
+    const val = headers.get(target);
+    return { value: typeof val === 'string' ? val : '', duplicate: false };
+  }
+
+  const values = [];
+  for (const [key, rawVal] of Object.entries(headers)) {
+    if (String(key).toLowerCase() !== target) continue;
+    if (Array.isArray(rawVal)) {
+      for (const item of rawVal) {
+        if (typeof item === 'string' && item.trim() !== '') values.push(item);
+      }
+    } else if (typeof rawVal === 'string' && rawVal.trim() !== '') {
+      values.push(rawVal);
+    }
+  }
+
+  if (values.length > 1) return { value: '', duplicate: true };
+  return { value: values[0] || '', duplicate: false };
+}
+
 function createPromoteSuperAdminHandler(deps = {}) {
   return async function handler(req, res) {
     const env = deps.env || process.env;
     if (!handlePreflightAndMethod(req, res, 'POST', env)) return;
 
-    const secretHeader =
-      req.headers?.['x-admin-bootstrap-secret'] ||
-      req.headers?.['X-Admin-Bootstrap-Secret'] ||
-      '';
-    const secretCheck = verifyBootstrapSecret(secretHeader, env);
+    const headerLookup = readSingleHeader(req, 'x-admin-bootstrap-secret');
+    if (headerLookup.duplicate) {
+      console.warn('[API:promote-super-admin] Rejected request (reason=duplicate_bootstrap_secret_header)');
+      sendJson(res, 400, {
+        ok: false,
+        error: 'duplicate_bootstrap_secret_header',
+        message: 'Provide exactly one X-Admin-Bootstrap-Secret header.'
+      });
+      return;
+    }
+
+    const secretCheck = verifyBootstrapSecret(headerLookup.value, env);
     if (!secretCheck.ok) {
-      if (secretCheck.statusCode === 403) {
-        console.warn('[API:promote-super-admin] Rejected unauthorized promotion attempt.');
-      }
+      const diag = secretCheck.diagnostic || {};
+      console.warn(
+        `[API:promote-super-admin] Authorization rejected (error=${secretCheck.error}, status=${secretCheck.statusCode}, headerPresent=${Boolean(diag.headerPresent)}, lengthMatches=${diag.lengthMatches ?? 'n/a'}, configuredWrappedInQuotes=${diag.configuredWrappedInQuotes ?? 'n/a'}, providedWrappedInQuotes=${diag.providedWrappedInQuotes ?? 'n/a'})`
+      );
       sendJson(res, secretCheck.statusCode, {
         ok: false,
         error: secretCheck.error,
