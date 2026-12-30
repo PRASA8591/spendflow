@@ -20,6 +20,18 @@
     }
   ],
   "rewrites": [
+    { "source": "/api/admin/promote-super-admin", "destination": "/api/admin?__route=promote-super-admin" },
+    { "source": "/api/admin/temporary-login", "destination": "/api/admin?__route=temporary-login" },
+    { "source": "/api/admin/verify-access", "destination": "/api/admin?__route=verify-access" },
+    { "source": "/api/admin/users", "destination": "/api/admin?__route=users" },
+    { "source": "/api/admin/roles", "destination": "/api/admin?__route=roles" },
+    { "source": "/api/admin/security", "destination": "/api/admin?__route=security" },
+    { "source": "/api/admin/:path*", "destination": "/api/admin?__route=:path*" },
+    { "source": "/api/auth/password-reset", "destination": "/api/auth?__route=password-reset" },
+    { "source": "/api/auth/send-verification", "destination": "/api/auth?__route=send-verification" },
+    { "source": "/api/auth/register/request-otp", "destination": "/api/auth?__route=register/request-otp" },
+    { "source": "/api/auth/register/verify-otp", "destination": "/api/auth?__route=register/verify-otp" },
+    { "source": "/api/auth/:path*", "destination": "/api/auth?__route=:path*" },
     { "source": "/((?!api/|css/|js/|assets/|favicon\\.ico|robots\\.txt).*)", "destination": "/index.html" }
   ]
 }

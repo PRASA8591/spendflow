@@ -6,19 +6,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createPromoteSuperAdminHandler } = require('./admin/promote-super-admin');
-const { createVerifyAdminAccessHandler } = require('./admin/verify-access');
+const { createPromoteSuperAdminHandler } = require('../../api/_admin/promote-super-admin');
+const { createVerifyAdminAccessHandler } = require('../../api/_admin/verify-access');
 const {
   createTemporaryAdminLoginHandler,
   MAX_FAILED_PER_IP
-} = require('./admin/temporary-login');
+} = require('../../api/_admin/temporary-login');
 const {
   ALLOWED_BOOTSTRAP_ADMIN_EMAIL,
   BOOTSTRAP_LOCK_COLLECTION,
   BOOTSTRAP_LOCK_DOC_ID,
   verifyBootstrapSecret
-} = require('./_lib/adminPromotionService');
-const { hasSuperAdminClaim } = require('./_lib/verifyFirebaseToken');
+} = require('../../api/_lib/adminPromotionService');
+const { hasSuperAdminClaim } = require('../../api/_lib/verifyFirebaseToken');
 
 const BOOTSTRAP_SECRET = 'test-bootstrap-secret-at-least-32-chars-xyz';
 
@@ -554,7 +554,7 @@ test('8. Failed setCustomUserClaims releases pending lock so transient errors do
 });
 
 test('9. Sidebar Sign Out button matches normal nav item sizing, alignment, and 16px icon with cache-busting', () => {
-  const root = path.resolve(__dirname, '..');
+  const root = path.resolve(__dirname, '..', '..');
   const css = fs.readFileSync(path.join(root, 'css', 'app.css'), 'utf8');
   const appJs = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -772,7 +772,7 @@ test('12. temporary-login creates missing Auth user without storing temp passwor
 });
 
 test('13. Frontend temporary admin flow uses signInWithCustomToken and Admin Panel recognizes superAdmin claim', () => {
-  const root = path.resolve(__dirname, '..');
+  const root = path.resolve(__dirname, '..', '..');
   const fbService = fs.readFileSync(path.join(root, 'js', 'firebase-service.js'), 'utf8');
   const appJs = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
 

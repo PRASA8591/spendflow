@@ -10,7 +10,7 @@
     "firebase-admin": "^13.0.0"
   },
   "scripts": {
-    "test:api": "node --test api/auth.test.js",
+    "test:api": "node --test tests/api/auth.test.js tests/api/admin.test.js tests/api/admin-control-center.test.js tests/api/vercel-routing.test.js",
     "test:rules": "firebase emulators:exec --only firestore --project demo-spendflow \"node --test firestore.test.js\""
   }
 }

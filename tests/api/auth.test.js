@@ -5,19 +5,19 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createRequestOtpHandler } = require('./auth/register/request-otp');
-const { createVerifyOtpHandler } = require('./auth/register/verify-otp');
-const { createSendVerificationHandler } = require('./auth/send-verification');
-const { createPasswordResetHandler } = require('./auth/password-reset');
-const { sendViaAppsScript } = require('./_lib/appsScriptMailer');
-const { hashKey, hashOtp } = require('./_lib/otpService');
+const { createRequestOtpHandler } = require('../../api/_auth/register/request-otp');
+const { createVerifyOtpHandler } = require('../../api/_auth/register/verify-otp');
+const { createSendVerificationHandler } = require('../../api/_auth/send-verification');
+const { createPasswordResetHandler } = require('../../api/_auth/password-reset');
+const { sendViaAppsScript } = require('../../api/_lib/appsScriptMailer');
+const { hashKey, hashOtp } = require('../../api/_lib/otpService');
 const {
   EXPECTED_PROJECT_ID,
   FirebaseAdminConfigError,
   getFirebaseAdmin,
   isGcpManagedRuntime,
   parseServiceAccountFromEnv
-} = require('./_lib/firebaseAdmin');
+} = require('../../api/_lib/firebaseAdmin');
 
 const TEST_ENV = {
   GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/test-deploy-id/exec',

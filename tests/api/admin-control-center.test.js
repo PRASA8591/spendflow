@@ -4,10 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 
-const rbac = require('./_lib/rbacService');
-const { createUsersHandler } = require('./admin/users');
-const { createRolesHandler } = require('./admin/roles');
-const { createSecurityHandler } = require('./admin/security');
+const rbac = require('../../api/_lib/rbacService');
+const { createUsersHandler } = require('../../api/_admin/users');
+const { createRolesHandler } = require('../../api/_admin/roles');
+const { createSecurityHandler } = require('../../api/_admin/security');
 
 function createMockFirestore(seed = {}) {
   const store = new Map();

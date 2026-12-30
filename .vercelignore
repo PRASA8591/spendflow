@@ -1,0 +1,4 @@
+# Exclude test suites from Vercel deployments
+tests/
+**/*.test.js
+firestore.test.js
