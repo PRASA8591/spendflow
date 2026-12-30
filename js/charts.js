@@ -55,6 +55,7 @@ export async function renderCashflowBarChart(canvasId, buckets, baseCurrency) {
   if (!canvas) return;
   try {
     const Chart = await ensureChartJs();
+    if (!canvas.isConnected) return;
     destroyChart(canvasId);
     const tc = getThemeColors();
     const chart = new Chart(canvas, {
@@ -98,6 +99,7 @@ export async function renderCategoryDoughnutChart(canvasId, breakdown, baseCurre
   if (!canvas || !breakdown.length) return;
   try {
     const Chart = await ensureChartJs();
+    if (!canvas.isConnected) return;
     destroyChart(canvasId);
     const tc = getThemeColors();
     const top = breakdown.slice(0, 8);

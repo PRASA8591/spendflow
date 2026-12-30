@@ -19,13 +19,23 @@ export function safeUrl(raw) {
 }
 
 export function el(tag, attrs = {}, children = []) {
+  const lowerTag = String(tag).toLowerCase();
   const node = document.createElement(tag);
+  let hasDeferredValue = false;
+  let deferredValue = '';
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'className') {
       node.className = v;
     } else if (k === 'text') {
       node.textContent = String(v);
+    } else if (k === 'value') {
+      deferredValue = String(v);
+      hasDeferredValue = true;
+    } else if (k === 'checked' && lowerTag === 'input') {
+      node.checked = Boolean(v);
+    } else if (k === 'selected' && lowerTag === 'option') {
+      node.selected = Boolean(v);
     } else if (k === 'dataset' && typeof v === 'object') {
       for (const [dk, dv] of Object.entries(v)) {
         node.dataset[dk] = String(dv);
@@ -51,6 +61,13 @@ export function el(tag, attrs = {}, children = []) {
       node.appendChild(child);
     } else {
       node.appendChild(document.createTextNode(String(child)));
+    }
+  }
+  if (hasDeferredValue) {
+    if (lowerTag === 'textarea' || lowerTag === 'select' || lowerTag === 'input' || lowerTag === 'option') {
+      node.value = deferredValue;
+    } else {
+      node.setAttribute('value', deferredValue);
     }
   }
   return node;

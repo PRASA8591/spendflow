@@ -11,7 +11,7 @@ import {
   computeSubscriptionMonthlyBurn
 } from './ledger.js';
 import { getAllCategories, getBaseCurrency, getScopedList, notify, state } from './state.js';
-import { el, formatDate, formatMoney } from './utils.js';
+import { el, formatDate, formatMoney, resolveHistoricalAmount } from './utils.js';
 
 function empty(title, msg, cta, onCta) {
   return el('div', { className: 'empty-state' }, [
@@ -175,7 +175,7 @@ export function renderDebts(actions) {
         el('div', { className: 'text-sm text-muted', text: 'You Owe (Borrowed)' }),
         el('div', { className: 'stat-value text-danger mt-1', text: formatMoney(overview.totalBorrowedOutstandingInBase, baseCur) })
       ]),
-      el('div', { className: 'card flex justify-between items-center' }, [
+      el('div', { className: 'card flex justify-between items-center wrap gap-2' }, [
         el('div', {}, [
           el('div', { className: 'text-sm text-muted', text: 'Active / Overdue' }),
           el('div', { className: 'stat-value mt-1', text: `${overview.activeCount} / ${overview.overdueCount}` })
@@ -320,8 +320,9 @@ export function renderCalendar() {
       if (!byDay.has(k)) byDay.set(k, { income: 0, expense: 0, count: 0 });
       const b = byDay.get(k);
       b.count++;
-      if (tx.type === 'income') b.income += Number(tx.amount || 0);
-      else b.expense += Number(tx.amount || 0);
+      const converted = resolveHistoricalAmount(tx, baseCur, state.exchangeRates);
+      if (tx.type === 'income') b.income += converted;
+      else b.expense += converted;
     }
   }
 
@@ -347,7 +348,7 @@ export function renderCalendar() {
         el('button', { className: 'btn btn-outline btn-sm', text: 'Next →', onClick: () => { state.calendarMonth = new Date(year, month + 1, 1); notify(); } })
       ])
     ]),
-    el('div', { className: 'text-xs text-muted', text: `Daily totals shown in transaction units (base currency: ${baseCur}).` }),
+    el('div', { className: 'text-xs text-muted', text: `Daily totals shown in ${baseCur} (converted using saved FX rates).` }),
     el('div', { className: 'calendar-grid' }, [
       ...['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => el('div', { className: 'calendar-dow', text: d })),
       ...cells

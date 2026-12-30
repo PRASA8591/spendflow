@@ -47,6 +47,9 @@ function readSingleHeader(req, headerName) {
 
 function createPromoteSuperAdminHandler(deps = {}) {
   return async function handler(req, res) {
+    if (typeof res?.setHeader === 'function') {
+      res.setHeader('X-SpendFlow-Handler-Version', 'admin-promote-v2');
+    }
     const env = deps.env || process.env;
     if (!handlePreflightAndMethod(req, res, 'POST', env)) return;
 

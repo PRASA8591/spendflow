@@ -230,7 +230,7 @@ async function sendViaAppsScript(
 
     const lowerMsg = bodyMsg.toLowerCase();
     let errorCode = 'delivery_failed';
-    let statusCode = response.status >= 400 ? 502 : 502;
+    let statusCode = 502;
     let reason = bodyMsg || `Email gateway rejected the request (HTTP ${response.status}).`;
 
     if (response.status === 401 || response.status === 403 || /unauthorized|invalid\s*secret|wrong\s*secret/i.test(lowerMsg)) {

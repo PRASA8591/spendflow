@@ -13,7 +13,7 @@ import {
 } from './ledger.js';
 import { renderCashflowBarChart, renderCategoryDoughnutChart } from './charts.js';
 import { getBaseCurrency, getScopedList, notify, state } from './state.js';
-import { el, formatDate, formatMoney, normalizeCurrency, resolveHistoricalAmount, roundCurrency } from './utils.js';
+import { convertMoney, el, formatDate, formatMoney, normalizeCurrency, resolveHistoricalAmount, roundCurrency } from './utils.js';
 
 function emptyState(title, message, actionLabel, onAction) {
   return el('div', { className: 'empty-state' }, [
@@ -46,8 +46,14 @@ export function renderDashboard(actions) {
   const totalBudgetSpent = budgetRows.reduce((s, r) => s + r.spentInBase, 0);
   const budgetPct = totalBudgetLimit > 0 ? Math.min(100, (totalBudgetSpent / totalBudgetLimit) * 100) : 0;
 
-  const totalGoalTarget = goals.reduce((s, g) => s + Number(g.targetAmount || 0), 0);
-  const totalGoalCurrent = goals.reduce((s, g) => s + Number(g.currentAmount || 0), 0);
+  const totalGoalTarget = goals.reduce(
+    (s, g) => s + convertMoney(Number(g.targetAmount || 0), g.currency || baseCur, baseCur, state.exchangeRates),
+    0
+  );
+  const totalGoalCurrent = goals.reduce(
+    (s, g) => s + convertMoney(Number(g.currentAmount || 0), g.currency || baseCur, baseCur, state.exchangeRates),
+    0
+  );
   const goalPct = totalGoalTarget > 0 ? Math.min(100, (totalGoalCurrent / totalGoalTarget) * 100) : 0;
 
   const upcoming = computeUpcomingPayments(recurring, subs, debts, 30).slice(0, 5);

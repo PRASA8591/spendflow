@@ -596,11 +596,21 @@ function formRow(labelA, inputA, labelB, inputB) {
 function openFormModal(title, fields, onSubmit) {
   const errEl = el('div', { className: 'form-error hidden' });
   const submitBtn = el('button', { type: 'submit', className: 'btn btn-primary', text: 'Save' });
-  const backdrop = el('div', { className: 'modal-backdrop', onClick: (e) => { if (e.target === backdrop) backdrop.remove(); } }, [
+  let closed = false;
+  const closeModal = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKeyDown);
+    backdrop.remove();
+  };
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') closeModal();
+  };
+  const backdrop = el('div', { className: 'modal-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, onClick: (e) => { if (e.target === backdrop) closeModal(); } }, [
     el('div', { className: 'modal-sheet' }, [
       el('div', { className: 'modal-header' }, [
         el('h2', { text: title }),
-        el('button', { className: 'btn-icon', 'aria-label': 'Close', text: '✕', onClick: () => backdrop.remove() })
+        el('button', { type: 'button', className: 'btn-icon', 'aria-label': 'Close', text: '✕', onClick: closeModal })
       ]),
       el('form', {
         className: 'flex-col gap-3',
@@ -610,7 +620,7 @@ function openFormModal(title, fields, onSubmit) {
           submitBtn.disabled = true;
           try {
             await onSubmit();
-            backdrop.remove();
+            closeModal();
           } catch (err) {
             errEl.textContent = err?.message || 'Could not save changes.';
             errEl.classList.remove('hidden');
@@ -621,12 +631,13 @@ function openFormModal(title, fields, onSubmit) {
         ...fields,
         errEl,
         el('div', { className: 'flex gap-2 mt-2', style: { justifyContent: 'flex-end' } }, [
-          el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancel', onClick: () => backdrop.remove() }),
+          el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancel', onClick: closeModal }),
           submitBtn
         ])
       ])
     ])
   ]);
+  document.addEventListener('keydown', onKeyDown);
   document.body.appendChild(backdrop);
 }
 
@@ -739,9 +750,7 @@ function mapAuthError(err) {
 
 function renderCurrentPage() {
   switch (state.route) {
-    case 'admin':
-      if (!state.isSuperAdmin) return renderAdminPanel(actions);
-      return renderAdminPanel(actions);
+    case 'admin': return renderAdminPanel(actions);
     case 'accounts': return renderAccounts(actions);
     case 'transactions': return renderTransactions(actions);
     case 'transfers': return renderTransfers(actions);
@@ -776,6 +785,7 @@ function renderAppShell() {
 
   const makeLogoutIcon = (size = 16) => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const px = `${size}px`;
     svg.setAttribute('width', String(size));
     svg.setAttribute('height', String(size));
     svg.setAttribute('viewBox', '0 0 24 24');
@@ -785,6 +795,12 @@ function renderAppShell() {
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     svg.setAttribute('aria-hidden', 'true');
+    svg.style.width = px;
+    svg.style.height = px;
+    svg.style.maxWidth = px;
+    svg.style.maxHeight = px;
+    svg.style.flex = `0 0 ${px}`;
+    svg.style.display = 'block';
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4');
     const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');

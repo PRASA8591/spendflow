@@ -119,6 +119,7 @@ test('2. Promote endpoint handles header casing, duplicate headers, missing/inva
   let res = makeRes();
   await disabledHandler(makeReq({ body: { email: ALLOWED_BOOTSTRAP_ADMIN_EMAIL } }), res);
   assert.equal(res.statusCode, 503);
+  assert.equal(res.getHeader('x-spendflow-handler-version'), 'admin-promote-v2');
   assert.equal(res.json().error, 'bootstrap_secret_missing');
 
   // Missing secret header -> 403 missing_bootstrap_secret_header

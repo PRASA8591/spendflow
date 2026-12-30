@@ -257,8 +257,11 @@ export async function refreshAuthClaims() {
 
 // ---------- Auth Operations ----------
 
+let authSessionSeq = 0;
+
 export function startAuthListener(onReady) {
   onAuthStateChanged(auth, async (user) => {
+    const seq = ++authSessionSeq;
     detachListeners();
     if (!user) {
       resetUserData();
@@ -286,6 +289,7 @@ export function startAuthListener(onReady) {
     let isAdmin = false;
     try {
       const info = await verifyUserRoleClaim(user, true);
+      if (seq !== authSessionSeq) return;
       isAdmin = info.isSuperAdmin;
       state.isSuperAdmin = info.isSuperAdmin;
       state.role = info.role;
@@ -294,6 +298,7 @@ export function startAuthListener(onReady) {
       state.claims = info.claims;
       state.tokenMeta = info.tokenMeta;
     } catch {
+      if (seq !== authSessionSeq) return;
       // Fail-closed: never grant admin on unexpected error
       state.isSuperAdmin = false;
       state.role = 'user';
@@ -301,10 +306,13 @@ export function startAuthListener(onReady) {
       state.adminUserDoc = { found: false, isAdmin: false, admin: false, role: '', error: 'Verification error' };
       state.claims = { role: 'user', admin: false, superAdmin: false };
     } finally {
-      state.claimVerifying = false;
-      state.claimVerified = true;
-      notify();
+      if (seq === authSessionSeq) {
+        state.claimVerifying = false;
+        state.claimVerified = true;
+        notify();
+      }
     }
+    if (seq !== authSessionSeq) return;
 
     // Step 3: Bootstrap own profile & directory metadata
     try {
@@ -312,11 +320,13 @@ export function startAuthListener(onReady) {
     } catch (err) {
       console.warn('Profile bootstrap notice:', err?.message);
     }
+    if (seq !== authSessionSeq) return;
     try {
       await syncUserDirectoryEntry(user);
     } catch (err) {
       console.warn('Directory sync notice:', err?.message);
     }
+    if (seq !== authSessionSeq) return;
 
     // Step 4: Attach real-time listeners (platform + user; admin-only ONLY when authorization verified)
     attachRealtimeListeners(user.uid);

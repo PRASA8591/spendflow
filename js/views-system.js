@@ -23,9 +23,10 @@ import {
   verifyEmailOtp
 } from './firebase-service.js';
 import { getBaseCurrency, notify, pushToast, state } from './state.js';
-import { el, formatDate, normalizeCurrency } from './utils.js';
+import { el } from './utils.js';
 
 let otpDraftCode = '';
+let lastOtpDraftUid = '';
 
 // ---------- Notification Source Mapping (Honest Android-Only Notice) ----------
 
@@ -78,10 +79,15 @@ export function renderProfile(actions) {
   const user = state.user;
   const profile = state.profile;
   const isGuest = Boolean(user?.isAnonymous);
-  const nameInput = el('input', { className: 'input', value: profile?.displayName || user?.displayName || '', maxlength: '80' });
+  const currentUid = user?.uid || '';
+  if (currentUid !== lastOtpDraftUid || (!state.otpChallengeId && !state.otpVerifyInFlight && state.otpVerified)) {
+    otpDraftCode = '';
+    lastOtpDraftUid = currentUid;
+  }
+  const nameInput = el('input', { className: 'input', value: profile?.displayName || user?.displayName || '', maxlength: '80', autocomplete: 'name' });
 
-  const guestEmail = el('input', { className: 'input', type: 'email', placeholder: 'you@example.com' });
-  const guestPass = el('input', { className: 'input', type: 'password', placeholder: 'New password (min 6 chars)' });
+  const guestEmail = el('input', { className: 'input', type: 'email', placeholder: 'you@example.com', autocomplete: 'email' });
+  const guestPass = el('input', { className: 'input', type: 'password', placeholder: 'New password (min 6 chars)', autocomplete: 'new-password' });
 
   const workspaces = [
     { id: DEFAULT_PROFILE_ID, name: 'Personal (Default)', profileType: 'personal', defaultCurrency: getBaseCurrency(), builtIn: true },
@@ -300,7 +306,10 @@ export function renderProfile(actions) {
     isGuest ? el('div', { className: 'card flex-col gap-3', style: { borderColor: 'var(--accent)' } }, [
       el('h2', { className: 'card-title', text: 'Upgrade Guest Account (Keep All Data)' }),
       el('p', { className: 'text-sm text-muted', style: { margin: 0 }, text: 'Link an email/password or Google account to keep all your financial records synchronized between Web and Android permanently.' }),
-      el('div', { className: 'form-grid' }, [guestEmail, guestPass]),
+      el('div', { className: 'form-grid' }, [
+        el('div', { className: 'field' }, [el('label', { text: 'Email Address' }), guestEmail]),
+        el('div', { className: 'field' }, [el('label', { text: 'Password' }), guestPass])
+      ]),
       el('div', { className: 'flex gap-2 wrap' }, [
         el('button', {
           className: 'btn btn-primary',
@@ -370,7 +379,7 @@ export function renderSettings() {
       el('div', { className: 'fw-600 text-sm', text: label }),
       el('div', { className: 'text-xs text-muted', text: desc })
     ]),
-    el('input', { type: 'checkbox', checked, style: { width: '20px', height: '20px', cursor: 'pointer' }, onChange: (e) => onChange(e.target.checked) })
+    el('input', { type: 'checkbox', checked, 'aria-label': label, style: { width: '20px', height: '20px', cursor: 'pointer' }, onChange: (e) => onChange(e.target.checked) })
   ]);
 
   const updateNS = async (patch) => {
@@ -431,7 +440,7 @@ export function renderSecurity() {
       el('div', { className: 'list-row' }, [el('span', { className: 'fw-600 text-sm', text: 'Data Isolation' }), el('span', { className: 'pill pill-emerald', text: 'Strict UID Ownership Rules' })]),
       el('div', { className: 'list-row' }, [el('span', { className: 'fw-600 text-sm', text: 'AI API Secrets in Browser' }), el('span', { className: 'pill pill-emerald', text: 'None Exposed' })]),
       el('div', { className: 'list-row' }, [el('span', { className: 'fw-600 text-sm', text: 'Raw Bank Notifications' }), el('span', { className: 'pill pill-emerald', text: 'Android-Local Only' })]),
-      el('div', { className: 'list-row' }, [el('span', { className: 'fw-600 text-sm', text: 'Sync Status' }), el('span', { className: 'text-sm text-muted', text: state.lastSyncedAt ? `Last synced ${formatDate(state.lastSyncedAt)}` : 'Waiting for sync…' })])
+      el('div', { className: 'list-row' }, [el('span', { className: 'fw-600 text-sm', text: 'Sync Status' }), el('span', { className: 'text-sm text-muted', text: state.lastSyncedAt ? `Last synced ${new Date(state.lastSyncedAt).toLocaleString()}` : 'Waiting for sync…' })])
     ]),
     el('div', { className: 'card flex-col gap-3' }, [
       el('h2', { className: 'card-title', text: 'Native-Only Security Features' }),

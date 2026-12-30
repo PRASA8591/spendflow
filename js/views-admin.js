@@ -261,7 +261,7 @@ function renderUsersTab() {
 
 function renderAnnouncementsTab() {
   const titleIn = el('input', { className: 'input', maxlength: '100', placeholder: 'e.g. Scheduled Sync Maintenance' });
-  const bodyIn = el('textarea', { className: 'input', maxlength: '500', rows: '3', placeholder: 'Message shown to signed-in users on their dashboard…' });
+  const bodyIn = el('textarea', { className: 'textarea', maxlength: '500', rows: '3', placeholder: 'Message shown to signed-in users on their dashboard…' });
   const sevSel = el('select', { className: 'select' }, [
     el('option', { value: 'info', text: 'Info (Neutral)' }),
     el('option', { value: 'warn', text: 'Warning (Amber)' }),
@@ -347,7 +347,7 @@ function renderConfigTab() {
   const smsFlagCheck = el('input', { type: 'checkbox', checked: flags.smsDetectionEnabled !== false, style: { width: '20px', height: '20px' } });
   const aiFlagCheck = el('input', { type: 'checkbox', checked: flags.aiAssistantEnabled !== false, style: { width: '20px', height: '20px' } });
   const fxFlagCheck = el('input', { type: 'checkbox', checked: flags.multiCurrencyEnabled !== false, style: { width: '20px', height: '20px' } });
-  const msgIn = el('textarea', { className: 'input', maxlength: '400', rows: '3', value: cfg.maintenanceMessage || '' });
+  const msgIn = el('textarea', { className: 'textarea', maxlength: '400', rows: '3', value: cfg.maintenanceMessage || '' });
   const verIn = el('input', { className: 'input mono', maxlength: '24', value: cfg.minSupportedVersion || APP_META.version });
   const curSel = el('select', { className: 'select' }, SUPPORTED_CURRENCIES.map((c) =>
     el('option', { value: c.code, selected: (cfg.defaultCurrency || DEFAULT_BASE_CURRENCY) === c.code, text: `${c.code} — ${c.name}` })
