@@ -14,6 +14,7 @@ import {
   getAuth,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   createUserWithEmailAndPassword,
   updateProfile,
   updatePassword,
@@ -341,6 +342,46 @@ export function startAuthListener(onReady) {
 export async function loginWithEmail(email, password) {
   const res = await signInWithEmailAndPassword(auth, email.trim(), password);
   return res.user;
+}
+
+export async function loginWithTemporaryAdmin(email, password) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPassword = String(password || '');
+  if (!cleanEmail || !cleanPassword) {
+    throw new Error('Please enter both email and password.');
+  }
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/admin/temporary-login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Platform': 'web'
+      },
+      body: JSON.stringify({ email: cleanEmail, password: cleanPassword })
+    });
+  } catch {
+    throw new Error('Could not reach the temporary admin login service. Please try again.');
+  }
+
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+
+  if (!response.ok || !data?.ok || typeof data?.customToken !== 'string' || !data.customToken.trim()) {
+    const err = new Error(data?.message || 'Temporary administrator sign-in failed.');
+    err.code = data?.error || `http_${response.status}`;
+    throw err;
+  }
+
+  const cred = await signInWithCustomToken(auth, data.customToken);
+  await cred.user.getIdToken(true);
+  await refreshAuthClaims();
+  return cred.user;
 }
 
 export async function registerWithEmail(displayName, email, password) {

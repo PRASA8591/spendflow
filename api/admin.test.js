@@ -9,6 +9,10 @@ const assert = require('node:assert/strict');
 const { createPromoteSuperAdminHandler } = require('./admin/promote-super-admin');
 const { createVerifyAdminAccessHandler } = require('./admin/verify-access');
 const {
+  createTemporaryAdminLoginHandler,
+  MAX_FAILED_PER_IP
+} = require('./admin/temporary-login');
+const {
   ALLOWED_BOOTSTRAP_ADMIN_EMAIL,
   BOOTSTRAP_LOCK_COLLECTION,
   BOOTSTRAP_LOCK_DOC_ID,
@@ -568,11 +572,229 @@ test('9. Sidebar Sign Out button matches normal nav item sizing, alignment, and 
   assert.ok(appJs.includes("height: '44px'"));
 
   // Cache-busting version bumped in index.html
-  assert.ok(html.includes('css/theme.css?v=2.6.2'));
-  assert.ok(html.includes('css/app.css?v=2.6.2'));
-  assert.ok(html.includes('js/app.js?v=2.6.2'));
+  assert.ok(html.includes('css/theme.css?v=2.6.3'));
+  assert.ok(html.includes('css/app.css?v=2.6.3'));
+  assert.ok(html.includes('js/app.js?v=2.6.3'));
 
   // Zero hardcoded bootstrap secrets or passwords in public web assets
   assert.ok(!appJs.includes('ADMIN_BOOTSTRAP_SECRET'));
   assert.ok(!html.includes('ADMIN_BOOTSTRAP_SECRET'));
+  assert.ok(!appJs.includes('TEMP_ADMIN_PASSWORD'));
+  assert.ok(!appJs.includes('TEMP_ADMIN_EMAIL'));
+  assert.ok(!html.includes('TEMP_ADMIN_PASSWORD'));
+});
+
+const TEMP_ADMIN_ENV = {
+  TEMP_ADMIN_ENABLED: 'true',
+  TEMP_ADMIN_EMAIL: 'admin@prasatek.lk',
+  TEMP_ADMIN_PASSWORD: 'StrongTempPassword#2026'
+};
+
+test('10. temporary-login refuses requests immediately when disabled or unconfigured', async () => {
+  const db = createFakeFirestore();
+  const auth = {
+    async getUserByEmail() { throw new Error('Must not touch Auth'); },
+    async createUser() { throw new Error('Must not touch Auth'); },
+    async setCustomUserClaims() { throw new Error('Must not touch Auth'); },
+    async createCustomToken() { throw new Error('Must not touch Auth'); }
+  };
+
+  for (const flag of [undefined, '', 'false', '0', 'no']) {
+    const handler = createTemporaryAdminLoginHandler({
+      auth,
+      db,
+      env: { ...TEMP_ADMIN_ENV, TEMP_ADMIN_ENABLED: flag }
+    });
+    const res = makeRes();
+    await handler(makeReq({ body: { email: TEMP_ADMIN_ENV.TEMP_ADMIN_EMAIL, password: TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD } }), res);
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.getHeader('x-spendflow-handler-version'), 'temp-admin-login-v1');
+    assert.equal(res.json().error, 'temp_admin_disabled');
+    assert.ok(!res.bodyText.includes(TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD));
+  }
+
+  // Missing email or short password -> 503 temp_admin_unconfigured
+  const badEmailHandler = createTemporaryAdminLoginHandler({ auth, db, env: { ...TEMP_ADMIN_ENV, TEMP_ADMIN_EMAIL: 'not-an-email' } });
+  let res = makeRes();
+  await badEmailHandler(makeReq({ body: { email: 'admin@prasatek.lk', password: TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD } }), res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.json().error, 'temp_admin_unconfigured');
+
+  const shortPwdHandler = createTemporaryAdminLoginHandler({ auth, db, env: { ...TEMP_ADMIN_ENV, TEMP_ADMIN_PASSWORD: 'short' } });
+  res = makeRes();
+  await shortPwdHandler(makeReq({ body: { email: 'admin@prasatek.lk', password: 'short' } }), res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.json().error, 'temp_admin_unconfigured');
+});
+
+test('11. temporary-login rejects wrong email/password and enforces brute-force rate limiting', async () => {
+  const db = createFakeFirestore();
+  const auth = {
+    async getUserByEmail() { throw new Error('Must not look up user on invalid credentials'); },
+    async createUser() { throw new Error('Must not create user on invalid credentials'); },
+    async setCustomUserClaims() { throw new Error('Must not modify claims on invalid credentials'); },
+    async createCustomToken() { throw new Error('Must not mint token on invalid credentials'); }
+  };
+
+  let clock = 1_735_600_000_000;
+  const handler = createTemporaryAdminLoginHandler({
+    auth,
+    db,
+    env: TEMP_ADMIN_ENV,
+    now: () => clock
+  });
+
+  // Missing fields -> 400
+  let res = makeRes();
+  await handler(makeReq({ headers: { 'x-forwarded-for': '203.0.113.10' }, body: { email: 'admin@prasatek.lk' } }), res);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.json().error, 'missing_credentials');
+
+  // Wrong email / normal user attempt -> 401 generic error
+  res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-forwarded-for': '203.0.113.10' },
+    body: { email: 'normal@example.com', password: TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD }
+  }), res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.json().error, 'invalid_credentials');
+  assert.ok(!res.bodyText.includes(TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD));
+  assert.ok(!res.bodyText.includes(TEMP_ADMIN_ENV.TEMP_ADMIN_EMAIL));
+
+  // Exhaust remaining IP attempts with wrong passwords
+  for (let i = 1; i < MAX_FAILED_PER_IP; i++) {
+    clock += 1000;
+    res = makeRes();
+    await handler(makeReq({
+      headers: { 'x-forwarded-for': '203.0.113.10' },
+      body: { email: TEMP_ADMIN_ENV.TEMP_ADMIN_EMAIL, password: `wrong-password-${i}` }
+    }), res);
+    assert.equal(res.statusCode, 401);
+    assert.equal(res.json().error, 'invalid_credentials');
+  }
+
+  // Next request from same IP (even with CORRECT password) -> 429 too_many_requests + Retry-After
+  res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-forwarded-for': '203.0.113.10' },
+    body: { email: TEMP_ADMIN_ENV.TEMP_ADMIN_EMAIL, password: TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD }
+  }), res);
+  assert.equal(res.statusCode, 429);
+  assert.equal(res.json().error, 'too_many_requests');
+  assert.ok(Number(res.getHeader('retry-after')) > 0);
+});
+
+test('12. temporary-login creates missing Auth user without storing temp password, OR reuses existing user preserving claims & Firestore data', async () => {
+  // Case A: Account does not exist yet -> created without password, claims set, custom token returned
+  const dbCreate = createFakeFirestore();
+  let createdPayload = null;
+  let capturedClaims = null;
+  const authCreate = {
+    async getUserByEmail() {
+      const e = new Error('Not found');
+      e.code = 'auth/user-not-found';
+      throw e;
+    },
+    async createUser(payload) {
+      createdPayload = payload;
+      return { uid: 'uid_new_temp_admin', email: payload.email, customClaims: {} };
+    },
+    async setCustomUserClaims(uid, claims) {
+      assert.equal(uid, 'uid_new_temp_admin');
+      capturedClaims = claims;
+    },
+    async createCustomToken(uid) {
+      return `custom-token-for-${uid}`;
+    }
+  };
+
+  let handler = createTemporaryAdminLoginHandler({ auth: authCreate, db: dbCreate, env: TEMP_ADMIN_ENV });
+  let res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-forwarded-for': '198.51.100.1' },
+    body: { email: '  ADMIN@PrasaTek.lk  ', password: TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD }
+  }), res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.getHeader('cache-control'), 'no-store');
+  assert.equal(res.json().ok, true);
+  assert.equal(res.json().customToken, 'custom-token-for-uid_new_temp_admin');
+  assert.equal(res.json().created, true);
+  assert.equal(res.json().role, 'superadmin');
+  assert.equal(res.json().superAdmin, true);
+  assert.equal(createdPayload.password, undefined, 'TEMP_ADMIN_PASSWORD must never be saved into Firebase Auth');
+  assert.deepEqual(capturedClaims, { admin: true, superAdmin: true, role: 'superadmin' });
+  assert.ok(!res.bodyText.includes(TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD));
+
+  // Case B: Existing user -> reused, unrelated claims preserved, Firestore users/{uid} untouched
+  const dbReuse = createFakeFirestore();
+  await dbReuse.collection('users').doc('uid_existing_admin').set({ customSetting: 'preserve-me' });
+  let reuseClaims = null;
+  const authReuse = {
+    async getUserByEmail(email) {
+      assert.equal(email, 'admin@prasatek.lk');
+      return {
+        uid: 'uid_existing_admin',
+        email: 'admin@prasatek.lk',
+        customClaims: { orgTier: 'enterprise', betaFlag: true }
+      };
+    },
+    async createUser() { throw new Error('Must reuse existing user'); },
+    async setCustomUserClaims(uid, claims) {
+      assert.equal(uid, 'uid_existing_admin');
+      reuseClaims = claims;
+    },
+    async createCustomToken(uid) {
+      return `custom-token-for-${uid}`;
+    }
+  };
+
+  handler = createTemporaryAdminLoginHandler({ auth: authReuse, db: dbReuse, env: TEMP_ADMIN_ENV });
+  res = makeRes();
+  await handler(makeReq({
+    headers: { 'x-forwarded-for': '198.51.100.2' },
+    body: { email: TEMP_ADMIN_ENV.TEMP_ADMIN_EMAIL, password: TEMP_ADMIN_ENV.TEMP_ADMIN_PASSWORD }
+  }), res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().created, false);
+  assert.equal(res.json().customToken, 'custom-token-for-uid_existing_admin');
+  assert.deepEqual(reuseClaims, {
+    orgTier: 'enterprise',
+    betaFlag: true,
+    admin: true,
+    superAdmin: true,
+    role: 'superadmin'
+  });
+  // Existing Firestore user doc remains untouched
+  assert.deepEqual(dbReuse._store.get('users/uid_existing_admin'), { customSetting: 'preserve-me' });
+});
+
+test('13. Frontend temporary admin flow uses signInWithCustomToken and Admin Panel recognizes superAdmin claim', () => {
+  const root = path.resolve(__dirname, '..');
+  const fbService = fs.readFileSync(path.join(root, 'js', 'firebase-service.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
+
+  assert.ok(fbService.includes('signInWithCustomToken'));
+  assert.ok(fbService.includes('export async function loginWithTemporaryAdmin'));
+  assert.ok(fbService.includes('/api/admin/temporary-login'));
+  assert.ok(fbService.includes('getIdToken(true)'));
+  assert.ok(fbService.includes('refreshAuthClaims()'));
+  assert.ok(fbService.includes('claims.superAdmin === true'));
+
+  // Normal login, registration, Google, Guest, and password reset all remain intact
+  assert.ok(fbService.includes('export async function loginWithEmail'));
+  assert.ok(fbService.includes('export async function registerWithEmail'));
+  assert.ok(fbService.includes('export async function loginWithGoogle'));
+  assert.ok(fbService.includes('export async function loginAsGuest'));
+  assert.ok(fbService.includes('export async function sendPasswordReset'));
+  assert.ok(appJs.includes("authMode === 'temp-admin'"));
+  assert.ok(appJs.includes('Temporary Admin Sign In'));
+  assert.ok(appJs.includes('Continue with Google'));
+  assert.ok(appJs.includes('Try as Guest'));
+  assert.ok(appJs.includes('Forgot password?'));
+
+  // Verify hasSuperAdminClaim recognizes superAdmin-only claim as well
+  assert.equal(hasSuperAdminClaim({ superAdmin: true }), true);
+  assert.equal(hasSuperAdminClaim({ role: 'user' }), false);
 });
