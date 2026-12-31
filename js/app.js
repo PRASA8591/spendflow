@@ -16,7 +16,6 @@ import {
   loginAsGuest,
   loginWithEmail,
   loginWithGoogle,
-  loginWithTemporaryAdmin,
   logoutUser,
   registerWithEmail,
   recordDebtPayment,
@@ -658,20 +657,16 @@ function renderAuthView() {
     try {
       if (authMode === 'login') {
         await loginWithEmail(emailIn.value, passIn.value);
-      } else if (authMode === 'temp-admin') {
-        await loginWithTemporaryAdmin(emailIn.value, passIn.value);
-        authMode = 'login';
       } else if (authMode === 'register') {
         if (passIn.value.length < 6) throw new Error('Password must be at least 6 characters.');
         await registerWithEmail(nameIn.value, emailIn.value, passIn.value);
       } else {
-        await sendPasswordReset(emailIn.value);
-        authNotice = 'Password reset email sent. Check your inbox.';
+        const resetRes = await sendPasswordReset(emailIn.value);
+        authNotice = resetRes?.message || 'If an account matches that email address, a password reset link will be sent shortly. Please check your inbox and spam folder.';
       }
     } catch (err) {
       authError = mapAuthError(err);
     } finally {
-      if (authMode === 'temp-admin') passIn.value = '';
       authBusy = false;
       notify();
     }
@@ -681,21 +676,15 @@ function renderAuthView() {
     ? 'Sign in to your account'
     : authMode === 'register'
       ? 'Create your account'
-      : authMode === 'temp-admin'
-        ? 'Temporary Admin Sign In'
-        : 'Reset password';
-  const authSubtitle = authMode === 'temp-admin'
-    ? 'Server-verified temporary Super Admin access (available only when enabled).'
-    : 'Access your synchronized PrasaTek SpendFlow ledger.';
+      : 'Reset password';
+  const authSubtitle = 'Access your synchronized PrasaTek SpendFlow ledger.';
   const submitLabel = authBusy
     ? 'Please wait…'
     : authMode === 'login'
       ? 'Sign In'
       : authMode === 'register'
         ? 'Create Account & Send Code'
-        : authMode === 'temp-admin'
-          ? 'Sign In as Temp Admin'
-          : 'Send Reset Link';
+        : 'Send Reset Link';
 
   return el('div', { className: 'auth-screen' }, [
     el('div', { className: 'auth-hero' }, [
@@ -755,17 +744,7 @@ function renderAuthView() {
             authError = ''; authBusy = true; notify();
             try { await loginAsGuest(); } catch (err) { authError = mapAuthError(err); } finally { authBusy = false; notify(); }
           }
-        }),
-        authMode !== 'temp-admin' ? el('div', { className: 'mt-3', style: { textAlign: 'center' } }, [
-          el('button', {
-            type: 'button',
-            className: 'btn btn-sm',
-            style: { color: 'var(--text-muted)', background: 'transparent', fontSize: '0.8rem' },
-            disabled: authBusy,
-            text: 'Temporary Admin Sign In',
-            onClick: () => { authMode = 'temp-admin'; authError = ''; authNotice = ''; notify(); }
-          })
-        ]) : null
+        })
       ])
     ])
   ]);

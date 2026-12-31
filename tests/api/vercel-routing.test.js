@@ -54,7 +54,6 @@ test('vercel.json preserves every public API URL before the SPA fallback rewrite
 
   const expectedSources = [
     ['/api/admin/promote-super-admin', '/api/admin?__route=promote-super-admin'],
-    ['/api/admin/temporary-login', '/api/admin?__route=temporary-login'],
     ['/api/admin/verify-access', '/api/admin?__route=verify-access'],
     ['/api/admin/users', '/api/admin?__route=users'],
     ['/api/admin/roles', '/api/admin?__route=roles'],
@@ -89,11 +88,16 @@ test('Route key normalization blocks traversal and unexpected characters', () =>
 });
 
 test('All consolidated admin and auth routes are registered and preserve req/res forwarding', async () => {
-  const expectedAdmin = ['promote-super-admin', 'temporary-login', 'verify-access', 'users', 'roles', 'security'];
+  const expectedAdmin = ['promote-super-admin', 'verify-access', 'users', 'roles', 'security'];
   const expectedAuth = ['password-reset', 'send-verification', 'register/request-otp', 'register/verify-otp'];
 
   assert.deepEqual(Object.keys(adminRouterMod.ADMIN_ROUTES).sort(), expectedAdmin.sort());
   assert.deepEqual(Object.keys(authRouterMod.AUTH_ROUTES).sort(), expectedAuth.sort());
+
+  // Removed temporary-login endpoint must return 404
+  const removedRes = makeRes();
+  await adminRouterMod({ method: 'POST', url: '/api/admin/temporary-login', query: { __route: 'temporary-login' }, headers: {}, body: {} }, removedRes.res);
+  assert.equal(removedRes.res.statusCode, 404);
 
   // Verify forwarding of method/headers/query & 404 on unknown/traversal routes
   const router = createAllowlistRouter('/api/admin', {

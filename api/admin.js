@@ -4,7 +4,6 @@
  *
  * Routed endpoints (delegated directly with zero header/body/auth mutation):
  *  - POST /api/admin/promote-super-admin
- *  - POST /api/admin/temporary-login
  *  - POST /api/admin/verify-access
  *  - POST /api/admin/users
  *  - POST /api/admin/roles
@@ -15,7 +14,6 @@ const { createAllowlistRouter } = require('./_lib/routerUtils');
 
 const ADMIN_ROUTES = {
   'promote-super-admin': require('./_admin/promote-super-admin'),
-  'temporary-login': require('./_admin/temporary-login'),
   'verify-access': require('./_admin/verify-access'),
   users: require('./_admin/users'),
   roles: require('./_admin/roles'),

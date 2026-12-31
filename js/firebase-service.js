@@ -14,12 +14,9 @@ import {
   getAuth,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithCustomToken,
   createUserWithEmailAndPassword,
   updateProfile,
   updatePassword,
-  sendPasswordResetEmail,
-  sendEmailVerification,
   applyActionCode,
   signOut,
   GoogleAuthProvider,
@@ -377,46 +374,6 @@ export async function loginWithEmail(email, password) {
   return res.user;
 }
 
-export async function loginWithTemporaryAdmin(email, password) {
-  const cleanEmail = String(email || '').trim().toLowerCase();
-  const cleanPassword = String(password || '');
-  if (!cleanEmail || !cleanPassword) {
-    throw new Error('Please enter both email and password.');
-  }
-
-  let response;
-  try {
-    response = await fetch(`${API_BASE_URL}/api/admin/temporary-login`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Client-Platform': 'web'
-      },
-      body: JSON.stringify({ email: cleanEmail, password: cleanPassword })
-    });
-  } catch {
-    throw new Error('Could not reach the temporary admin login service. Please try again.');
-  }
-
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    data = {};
-  }
-
-  if (!response.ok || !data?.ok || typeof data?.customToken !== 'string' || !data.customToken.trim()) {
-    const err = new Error(data?.message || 'Temporary administrator sign-in failed.');
-    err.code = data?.error || `http_${response.status}`;
-    throw err;
-  }
-
-  const cred = await signInWithCustomToken(auth, data.customToken);
-  await cred.user.getIdToken(true);
-  await refreshAuthClaims();
-  return cred.user;
-}
-
 export async function registerWithEmail(displayName, email, password) {
   state.otpRedirectPending = true;
   let res;
@@ -483,39 +440,24 @@ export async function upgradeGuestWithGoogle() {
 }
 
 export async function sendPasswordReset(email) {
-  const cleanEmail = String(email || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail) throw new Error('Please enter your email address.');
-  try {
-    const apiRes = await callAuthApi('/api/auth/password-reset', { email: cleanEmail }, { requireAuth: false });
-    if (apiRes.isJson) {
-      if (apiRes.ok) return apiRes.data;
-      if (apiRes.status === 429) {
-        throw Object.assign(new Error(apiRes.data?.message || 'Too many requests. Please wait before trying again.'), { code: 'auth/too-many-requests' });
-      }
-      if (
-        apiRes.status !== 404 &&
-        apiRes.data?.error !== 'not_configured' &&
-        apiRes.data?.error !== 'server_auth_unconfigured'
-      ) {
-        const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status);
-        throw Object.assign(new Error(msg), { code: apiRes.data?.error || 'reset_failed' });
-      }
-    }
-  } catch (err) {
-    if (err?.code === 'auth/too-many-requests' || err?.code === 'reset_failed' || err?.code === 'invalid_recipient') {
-      throw err;
-    }
+  const apiRes = await callAuthApi('/api/auth/password-reset', { email: cleanEmail }, { requireAuth: false });
+  if (apiRes.isJson && apiRes.ok) {
+    return apiRes.data;
   }
-  await sendPasswordResetEmail(auth, cleanEmail);
+  if (apiRes.status === 429) {
+    throw Object.assign(
+      new Error(apiRes.data?.message || 'Too many requests. Please wait before trying again.'),
+      { code: 'auth/too-many-requests' }
+    );
+  }
+  const msg = apiRes.isJson
+    ? mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status)
+    : 'Password reset email service is temporarily unavailable. Please try again later.';
+  throw Object.assign(new Error(msg), { code: apiRes.data?.error || 'reset_failed' });
 }
 
-const VERIFY_COOLDOWN_MS = 60_000;
-const VERIFY_RATE_LIMIT_COOLDOWN_MS = 300_000;
-const CONTINUE_URI_FALLBACK_CODES = new Set([
-  'auth/unauthorized-continue-uri',
-  'auth/invalid-continue-uri',
-  'auth/missing-continue-uri'
-]);
 const verificationInFlightUids = new Set();
 
 function cooldownStorageKey(uid) {
@@ -562,26 +504,6 @@ export function getVerificationCooldownRemaining(uidOverride = null) {
 export function isVerificationRequestInFlight() {
   const uid = auth.currentUser?.uid || state.user?.uid || '';
   return Boolean(state.emailRequestInFlight || (uid && verificationInFlightUids.has(uid)));
-}
-
-function mapVerificationEmailError(err) {
-  const code = err?.code || '';
-  if (code === 'auth/too-many-requests') {
-    return 'Too many requests. Firebase has temporarily limited verification requests. Please wait before trying again.';
-  }
-  if (code === 'auth/network-request-failed') {
-    return 'Network error while requesting verification email. Please check your connection and try again.';
-  }
-  if (code === 'auth/invalid-email') {
-    return 'The email address on this account is invalid.';
-  }
-  if (code === 'auth/user-disabled') {
-    return 'This account has been disabled.';
-  }
-  if (code === 'auth/user-token-expired' || code === 'auth/requires-recent-login') {
-    return 'Your session expired. Please sign in again and retry.';
-  }
-  return err?.message || 'Unable to send verification email right now. Please try again later.';
 }
 
 const otpInFlightUids = new Set();
@@ -1015,88 +937,51 @@ async function sendVerificationInternal(user, { silentGuard = false } = {}) {
   notify();
 
   const uidPrefix = String(uid).slice(0, 6);
-  const actionCodeSettings = {
-    url: `${window.location.origin}${window.location.pathname}#/profile`,
-    handleCodeInApp: false
-  };
 
   try {
-    // 1. Prefer the secure Vercel Apps Script backend endpoint (authenticated via current user's ID Token)
-    try {
-      const apiRes = await callAuthApi(
-        '/api/auth/send-verification',
-        {},
-        { requireAuth: true, userOverride: user }
-      );
-      if (apiRes.isJson) {
-        if (apiRes.ok && apiRes.data?.alreadyVerified) {
-          state.emailVerified = true;
-          state.emailRateLimited = false;
-          state.emailLastError = '';
-          return { ok: false, code: 'already-verified', message: 'Your email address is already verified.' };
-        }
-        if (apiRes.ok && apiRes.data?.emailAccepted) {
-          const cdSec = Number(apiRes.data.cooldownSeconds || 60);
-          persistCooldownUntil(uid, Date.now() + cdSec * 1000);
-          state.emailRateLimited = false;
-          state.emailLastError = '';
-          console.info(`[AuthEmail] Backend Apps Script verification accepted for uid=${uidPrefix}… cooldown=${cdSec}s`);
-          return { ok: true, email: user.email, cooldownSeconds: cdSec, provider: 'google_apps_script' };
-        }
-        if (apiRes.status === 429) {
-          const waitSec = Number(apiRes.data?.retryAfterSeconds || 300);
-          const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, 429);
-          state.emailRateLimited = true;
-          state.emailLastError = msg;
-          persistCooldownUntil(uid, Date.now() + waitSec * 1000);
-          return { ok: false, code: 'rate_limited', message: msg, rateLimited: true };
-        }
-        // Fall back to Firebase Auth client email when custom backend isn't deployed/configured
-        if (
-          apiRes.status !== 404 &&
-          apiRes.data?.error !== 'not_configured' &&
-          apiRes.data?.error !== 'server_auth_unconfigured'
-        ) {
-          const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status);
-          state.emailLastError = msg;
-          return { ok: false, code: apiRes.data?.error || 'delivery_failed', message: msg };
-        }
+    // Strictly deliver email verification links through the centralized Google Apps Script backend
+    const apiRes = await callAuthApi(
+      '/api/auth/send-verification',
+      {},
+      { requireAuth: true, userOverride: user }
+    );
+    if (apiRes.isJson) {
+      if (apiRes.ok && apiRes.data?.alreadyVerified) {
+        state.emailVerified = true;
+        state.emailRateLimited = false;
+        state.emailLastError = '';
+        return { ok: false, code: 'already-verified', message: 'Your email address is already verified.' };
       }
-    } catch {
-      // Network/static-host miss — fall through to Firebase Auth standard verification below
-    }
-
-    // 2. Fallback: Firebase Auth standard client verification email (single request; continue-URI-only fallback)
-    try {
-      await sendEmailVerification(user, actionCodeSettings);
-    } catch (firstErr) {
-      const firstCode = firstErr?.code || '';
-      if (CONTINUE_URI_FALLBACK_CODES.has(firstCode)) {
-        console.info(`[AuthEmail] Continue URI not allowlisted (${firstCode}) for uid=${uidPrefix}…; retrying once with Firebase default URL.`);
-        await sendEmailVerification(user);
-      } else {
-        throw firstErr;
+      if (apiRes.ok && apiRes.data?.emailAccepted) {
+        const cdSec = Number(apiRes.data.cooldownSeconds || 60);
+        persistCooldownUntil(uid, Date.now() + cdSec * 1000);
+        state.emailRateLimited = false;
+        state.emailLastError = '';
+        console.info(`[AuthEmail] Backend Apps Script verification accepted for uid=${uidPrefix}… cooldown=${cdSec}s`);
+        return { ok: true, email: user.email, cooldownSeconds: cdSec, provider: 'google_apps_script' };
       }
+      if (apiRes.status === 429) {
+        const waitSec = Number(apiRes.data?.retryAfterSeconds || 300);
+        const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, 429);
+        state.emailRateLimited = true;
+        state.emailLastError = msg;
+        persistCooldownUntil(uid, Date.now() + waitSec * 1000);
+        return { ok: false, code: 'rate_limited', message: msg, rateLimited: true };
+      }
+      const msg = mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status);
+      state.emailLastError = msg;
+      return { ok: false, code: apiRes.data?.error || 'delivery_failed', message: msg };
     }
-
-    persistCooldownUntil(uid, Date.now() + VERIFY_COOLDOWN_MS);
-    state.emailRateLimited = false;
-    state.emailLastError = '';
-    console.info(`[AuthEmail] Verification request accepted by Firebase Auth for uid=${uidPrefix}… cooldown=60s`);
-    return { ok: true, email: user.email, cooldownSeconds: 60, provider: 'firebase_auth' };
+    const msg = 'The verification email service is temporarily unavailable. Please try again later.';
+    state.emailLastError = msg;
+    return { ok: false, code: 'service_unavailable', message: msg };
   } catch (err) {
-    const code = err?.code || 'unknown';
-    const message = mapVerificationEmailError(err);
+    const code = err?.code || 'network_error';
+    const message = mapBackendAuthError(code, err?.message, err?.statusCode || 0);
     state.emailLastError = message;
-    if (code === 'auth/too-many-requests') {
-      state.emailRateLimited = true;
-      persistCooldownUntil(uid, Date.now() + VERIFY_RATE_LIMIT_COOLDOWN_MS);
-      console.warn(`[AuthEmail] Firebase rate-limited verification request (${code}) for uid=${uidPrefix}… backoff=300s`);
-    } else {
-      state.emailRateLimited = false;
-      console.warn(`[AuthEmail] Verification request rejected (${code}) for uid=${uidPrefix}…`);
-    }
-    return { ok: false, code, message, rateLimited: code === 'auth/too-many-requests' };
+    state.emailRateLimited = code === 'rate_limited' || code === 'auth/too-many-requests';
+    console.warn(`[AuthEmail] Verification request rejected (${code}) for uid=${uidPrefix}…`);
+    return { ok: false, code, message, rateLimited: state.emailRateLimited };
   } finally {
     verificationInFlightUids.delete(uid);
     state.emailRequestInFlight = false;
@@ -1942,10 +1827,20 @@ export async function saveSystemConfig(input) {
 
 export async function sendAdminPasswordReset(email) {
   requireSuperAdminClient();
-  const cleanEmail = cleanStr(email, 160);
+  const cleanEmail = cleanStr(email, 160).toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('User has no valid email address.');
-  await sendPasswordResetEmail(auth, cleanEmail);
-  await writeAuditLog('PASSWORD_RESET_EMAIL', cleanEmail, `Sent password reset instructions to ${cleanEmail}`);
+  const apiRes = await callAuthApi(
+    '/api/auth/password-reset',
+    { email: cleanEmail, source: 'admin' },
+    { requireAuth: true }
+  );
+  if (!apiRes.isJson || !apiRes.ok) {
+    const msg = apiRes.isJson
+      ? mapBackendAuthError(apiRes.data?.error, apiRes.data?.message, apiRes.status)
+      : 'Password reset email service is temporarily unavailable. Please try again later.';
+    throw Object.assign(new Error(msg), { code: apiRes.data?.error || 'reset_failed' });
+  }
+  return apiRes.data;
 }
 
 export async function saveAnnouncement(input, existingId = null) {

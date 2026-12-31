@@ -232,9 +232,6 @@ function makeFixture() {
     users: {
       user_1: { admin: false, role: 'user', transactionsCount: 42 }
     },
-    tempAdminRateLimits: {
-      hashed_ip_abc: { attempts: 3, lockedUntilMs: Date.now() + 60_000, ip: '203.0.113.99' }
-    },
     emailDeliveryLogs: {
       m1: { status: 'sent', createdAt: now },
       m2: { status: 'failed', createdAt: now }
@@ -405,11 +402,12 @@ test('Security Center sanitizes diagnostics and never exposes raw IPs or secrets
 
   const sec = await invoke(securityHandler, { action: 'overview' }, 'tok.super.valid');
   assert.equal(sec.status, 200);
-  assert.equal(sec.json.summary.failedTempAdminAttempts, 3);
-  assert.equal(sec.json.summary.lockedTempAdminBuckets, 1);
+  assert.equal(sec.json.summary.superAdminCount, 1);
   assert.equal(sec.json.summary.restrictedAccountsCount, 1);
   assert.equal(sec.json.summary.emailDeliverySummary.sent, 1);
   assert.equal(sec.json.summary.emailDeliverySummary.failed, 1);
+  assert.equal('failedTempAdminAttempts' in sec.json.summary, false);
+  assert.equal('lockedTempAdminBuckets' in sec.json.summary, false);
 
   const rawText = JSON.stringify(sec.json);
   assert.equal(rawText.includes('203.0.113.99'), false);

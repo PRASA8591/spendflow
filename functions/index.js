@@ -206,58 +206,98 @@ function isValidAppsScriptUrl(rawUrl) {
   }
 }
 
+const DEFAULT_EMAIL_FROM = 'prasateksystemsolutions@gmail.com';
+const DEFAULT_EMAIL_FROM_NAME = 'PrasaTek SpendFlow';
+
+function isSafeHttpsUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 function getEmailProviderConfig() {
   const appsScriptUrl = cleanString(process.env.GOOGLE_APPS_SCRIPT_URL, 500);
   const appsScriptSecret = String(process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET || '').trim();
   const appsScriptConfigured = isValidAppsScriptUrl(appsScriptUrl) && appsScriptSecret.length > 0;
-  const resendApiKey = process.env.RESEND_API_KEY || '';
-  const fromEmail = cleanString(process.env.EMAIL_FROM, 160) || 'prasateksystemsolutions@gmail.com';
-  const fromName = cleanString(process.env.EMAIL_FROM_NAME, 80) || 'PrasaTek SpendFlow';
+  const fromEmail = cleanString(process.env.EMAIL_FROM, 160) || DEFAULT_EMAIL_FROM;
+  const fromName = cleanString(process.env.EMAIL_FROM_NAME, 80) || DEFAULT_EMAIL_FROM_NAME;
   const appBaseUrl = cleanString(process.env.APP_BASE_URL, 240);
-  const resendConfigured = Boolean(resendApiKey && process.env.EMAIL_FROM);
-  const provider = appsScriptConfigured
-    ? 'google_apps_script'
-    : resendConfigured
-      ? 'resend'
-      : 'not_configured';
   return {
-    provider,
+    provider: appsScriptConfigured ? 'google_apps_script' : 'not_configured',
     appsScriptConfigured,
     appsScriptUrl: appsScriptConfigured ? appsScriptUrl : null,
-    resendConfigured,
     fromEmail,
     fromName,
-    appBaseUrl: appBaseUrl || null
+    replyToEmail: cleanString(process.env.EMAIL_REPLY_TO, 160) || DEFAULT_EMAIL_FROM,
+    appBaseUrl: appBaseUrl && isSafeHttpsUrl(appBaseUrl) ? appBaseUrl : null
   };
 }
 
-function buildBrandedEmailHtml({ heading, bodyText, actionLabel, actionUrl, footerNote }) {
+function buildBrandedEmailContent({ heading, bodyText, actionLabel, actionUrl, securityNotice, footerNote }) {
   const safeHeading = escapeHtml(heading);
-  const safeBody = escapeHtml(bodyText).replace(/\n/g, '<br/>');
+  const safeBody = escapeHtml(bodyText)
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">${p.replace(/\n/g, '<br/>')}</p>`)
+    .join('');
   const safeFooter = escapeHtml(
     footerNote || 'If you did not request this email, you can safely ignore it.'
   );
-  const ctaBlock =
-    actionUrl && actionLabel
-      ? `<p style="margin:24px 0;"><a href="${escapeHtml(actionUrl)}" style="display:inline-block;padding:12px 24px;background:#047857;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;">${escapeHtml(actionLabel)}</a></p>`
-      : '';
-  return `<!DOCTYPE html>
+  const replyTo = escapeHtml(cleanString(process.env.EMAIL_REPLY_TO, 160) || DEFAULT_EMAIL_FROM);
+  const hasAction = Boolean(actionLabel && isSafeHttpsUrl(actionUrl));
+  const safeActionUrl = hasAction ? escapeHtml(actionUrl.trim()) : '';
+  const ctaBlock = hasAction
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 16px;">
+         <tr><td align="center" bgcolor="#047857" style="border-radius:10px;">
+           <a href="${safeActionUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;font-size:14px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:10px;">${escapeHtml(actionLabel)}</a>
+         </td></tr>
+       </table>
+       <p style="margin:0 0 16px;font-size:12px;line-height:1.5;color:#64748B;word-break:break-all;">If the button does not work, copy and paste this link into your browser:<br/><a href="${safeActionUrl}" style="color:#047857;text-decoration:underline;">${safeActionUrl}</a></p>`
+    : '';
+  const securityBlock = securityNotice
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 0;">
+         <tr><td style="padding:12px 14px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;font-size:12px;line-height:1.55;color:#92400E;">
+           <strong>Security Notice:</strong> ${escapeHtml(securityNotice)}
+         </td></tr>
+       </table>`
+    : '';
+
+  const html = `<!DOCTYPE html>
 <html lang="en">
-<body style="margin:0;padding:24px;background:#F3F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0F172A;">
-  <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #DCE7E2;border-radius:16px;overflow:hidden;">
-    <div style="background:#064E3B;padding:20px 24px;color:#ECFDF5;">
-      <div style="font-size:18px;font-weight:800;letter-spacing:-0.01em;">PrasaTek SpendFlow</div>
-      <div style="font-size:12px;color:#A7F3D0;margin-top:2px;">Personal Finance &amp; Multi-Currency Management</div>
-    </div>
-    <div style="padding:24px;">
-      <h1 style="margin:0 0 12px;font-size:20px;color:#064E3B;">${safeHeading}</h1>
-      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">${safeBody}</p>
-      ${ctaBlock}
-      <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;">${safeFooter}</p>
-    </div>
-  </div>
+<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1.0" /><title>${safeHeading}</title></head>
+<body style="margin:0;padding:0;background:#F3F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F3F7F5;padding:24px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background:#FFFFFF;border:1px solid #DCE7E2;border-radius:16px;overflow:hidden;">
+        <tr><td style="background:#064E3B;padding:22px 24px;color:#ECFDF5;">
+          <div style="font-size:19px;font-weight:800;letter-spacing:-0.01em;">PrasaTek SpendFlow</div>
+          <div style="font-size:12px;color:#A7F3D0;margin-top:3px;">Personal Finance &amp; Multi-Currency Management</div>
+        </td></tr>
+        <tr><td style="padding:26px 24px 20px;">
+          <h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;color:#064E3B;">${safeHeading}</h1>
+          ${safeBody}
+          ${ctaBlock}
+          ${securityBlock}
+        </td></tr>
+        <tr><td style="padding:16px 24px 22px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.55;color:#64748B;">
+          <p style="margin:0 0 8px;">${safeFooter}</p>
+          <p style="margin:0;">Need assistance? Reply or contact us at <a href="mailto:${replyTo}" style="color:#047857;text-decoration:none;">${replyTo}</a>.</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
 </body>
 </html>`;
+
+  const lines = [DEFAULT_EMAIL_FROM_NAME, '', heading, '', String(bodyText || '')];
+  if (hasAction) lines.push('', `${actionLabel}: ${actionUrl.trim()}`);
+  if (securityNotice) lines.push('', `Security Notice: ${securityNotice}`);
+  lines.push('', footerNote || 'If you did not request this email, you can safely ignore it.');
+  lines.push(`Need assistance? Contact ${cleanString(process.env.EMAIL_REPLY_TO, 160) || DEFAULT_EMAIL_FROM}`);
+  return { html, text: lines.join('\n') };
 }
 
 async function logEmailDelivery({ type, recipient, accepted, provider, statusCode, messageId, errorSummary, actorUid }) {
@@ -267,6 +307,7 @@ async function logEmailDelivery({ type, recipient, accepted, provider, statusCod
       recipientMasked: maskEmail(recipient),
       provider: cleanString(provider, 32),
       accepted: Boolean(accepted),
+      status: accepted ? 'accepted' : 'failed',
       statusCode: Number.isFinite(statusCode) ? Number(statusCode) : null,
       messageId: messageId ? cleanString(messageId, 120) : null,
       errorSummary: errorSummary ? cleanString(errorSummary, 240) : null,
@@ -281,138 +322,82 @@ async function logEmailDelivery({ type, recipient, accepted, provider, statusCod
 async function sendEmailViaProvider({ to, subject, html, text, type, actorUid }) {
   const cfg = getEmailProviderConfig();
 
-  // Primary provider: Google Apps Script server-to-server integration
-  if (cfg.appsScriptConfigured) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const response = await fetch(cfg.appsScriptUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        redirect: 'follow',
-        signal: controller.signal,
-        body: JSON.stringify({
-          secret: String(process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET).trim(),
-          to,
-          subject: cleanString(subject, 160),
-          htmlBody: html,
-          textBody: text
-        })
-      });
-      const rawText = await response.text().catch(() => '');
-      let payload = null;
-      try { payload = rawText ? JSON.parse(rawText) : null; } catch { payload = null; }
-      const accepted = response.ok && Boolean(payload && (payload.ok === true || payload.success === true));
-      if (accepted) {
-        await logEmailDelivery({
-          type,
-          recipient: to,
-          accepted: true,
-          provider: 'google_apps_script',
-          statusCode: response.status,
-          messageId: payload.messageId || payload.id || null,
-          errorSummary: null,
-          actorUid
-        });
-        return { accepted: true, provider: 'google_apps_script', messageId: payload.messageId || payload.id || null };
-      }
-      const errMsg = cleanString(payload?.error || payload?.message || `HTTP ${response.status}`, 240);
-      await logEmailDelivery({
-        type,
-        recipient: to,
-        accepted: false,
-        provider: 'google_apps_script',
-        statusCode: response.status,
-        errorSummary: errMsg,
-        actorUid
-      });
-      return { accepted: false, provider: 'google_apps_script', statusCode: response.status, reason: errMsg };
-    } catch (err) {
-      const errMsg = cleanString(err?.name === 'AbortError' ? 'Apps Script request timed out' : (err?.message || 'Apps Script network error'), 240);
-      await logEmailDelivery({
-        type,
-        recipient: to,
-        accepted: false,
-        provider: 'google_apps_script',
-        statusCode: null,
-        errorSummary: errMsg,
-        actorUid
-      });
-      return { accepted: false, provider: 'google_apps_script', reason: errMsg };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  if (!cfg.resendConfigured) {
+  if (!cfg.appsScriptConfigured) {
     await logEmailDelivery({
       type,
       recipient: to,
       accepted: false,
       provider: 'not_configured',
       statusCode: null,
-      errorSummary: 'Missing GOOGLE_APPS_SCRIPT_URL/SHARED_SECRET (or RESEND_API_KEY/EMAIL_FROM).',
+      errorSummary: 'Missing GOOGLE_APPS_SCRIPT_URL or GOOGLE_APPS_SCRIPT_SHARED_SECRET.',
       actorUid
     });
     return {
       accepted: false,
       provider: 'not_configured',
-      reason: 'Server email provider environment variables are not configured.'
+      reason: 'Google Apps Script email service is not configured.'
     };
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
   try {
-    const response = await fetch('https://api.resend.com/emails', {
+    // Strictly preserve existing Google Apps Script POST JSON contract
+    const response = await fetch(cfg.appsScriptUrl, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-        'Content-Type': 'application/json'
-      },
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      signal: controller.signal,
       body: JSON.stringify({
-        from: `${cfg.fromName} <${cfg.fromEmail}>`,
-        to: [to],
+        secret: String(process.env.GOOGLE_APPS_SCRIPT_SHARED_SECRET).trim(),
+        to,
         subject: cleanString(subject, 160),
-        html,
-        text
+        htmlBody: html,
+        textBody: text
       })
     });
-    const payload = await response.json().catch(() => ({}));
-    if (response.ok && payload?.id) {
+    const rawText = await response.text().catch(() => '');
+    let payload = null;
+    try { payload = rawText ? JSON.parse(rawText) : null; } catch { payload = null; }
+    const accepted = response.ok && Boolean(payload && (payload.ok === true || payload.success === true));
+    if (accepted) {
       await logEmailDelivery({
         type,
         recipient: to,
         accepted: true,
-        provider: 'resend',
+        provider: 'google_apps_script',
         statusCode: response.status,
-        messageId: payload.id,
+        messageId: payload.messageId || payload.id || null,
         errorSummary: null,
         actorUid
       });
-      return { accepted: true, provider: 'resend', messageId: payload.id };
+      return { accepted: true, provider: 'google_apps_script', messageId: payload.messageId || payload.id || null };
     }
-    const errMsg = cleanString(payload?.message || payload?.error || `HTTP ${response.status}`, 240);
+    const errMsg = cleanString(payload?.error || payload?.message || `HTTP ${response.status}`, 240);
     await logEmailDelivery({
       type,
       recipient: to,
       accepted: false,
-      provider: 'resend',
+      provider: 'google_apps_script',
       statusCode: response.status,
       errorSummary: errMsg,
       actorUid
     });
-    return { accepted: false, provider: 'resend', statusCode: response.status, reason: errMsg };
+    return { accepted: false, provider: 'google_apps_script', statusCode: response.status, reason: errMsg };
   } catch (err) {
-    const errMsg = cleanString(err?.message || 'Email provider network failure', 240);
+    const errMsg = cleanString(err?.name === 'AbortError' ? 'Apps Script request timed out' : (err?.message || 'Apps Script network error'), 240);
     await logEmailDelivery({
       type,
       recipient: to,
       accepted: false,
-      provider: 'resend',
+      provider: 'google_apps_script',
       statusCode: null,
       errorSummary: errMsg,
       actorUid
     });
-    return { accepted: false, provider: 'resend', reason: errMsg };
+    return { accepted: false, provider: 'google_apps_script', reason: errMsg };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -443,21 +428,24 @@ exports.generatePasswordReset = onCall(async (request) => {
     throw new HttpsError('invalid-argument', 'A valid user email is required.');
   }
   const cfg = getEmailProviderConfig();
-  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl } : undefined;
+  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl, handleCodeInApp: false } : undefined;
   const resetLink = await getAuth().generatePasswordResetLink(email, actionSettings);
+  const content = buildBrandedEmailContent({
+    heading: 'Password Reset Request',
+    bodyText:
+      'An administrator initiated a password reset for your PrasaTek SpendFlow account.\n\nClick the button below to set a new password securely. This link expires automatically and can only be used once.',
+    actionLabel: 'Set New Password',
+    actionUrl: resetLink,
+    securityNotice:
+      'If you did not expect this reset, contact support immediately and do not share this link.',
+    footerNote:
+      'This message was sent on behalf of your PrasaTek SpendFlow administrator.'
+  });
   const delivery = await sendEmailViaProvider({
     to: email,
     subject: 'Reset your PrasaTek SpendFlow password',
-    html: buildBrandedEmailHtml({
-      heading: 'Password Reset Request',
-      bodyText:
-        'An administrator initiated a password reset for your PrasaTek SpendFlow account.\nClick the button below to set a new password securely. This link expires automatically.',
-      actionLabel: 'Reset Password',
-      actionUrl: resetLink,
-      footerNote:
-        'If you did not request this reset, contact info@prasatek.lk immediately and do not share this link.'
-    }),
-    text: `Reset your PrasaTek SpendFlow password using this secure link: ${resetLink}`,
+    html: content.html,
+    text: content.text,
     type: 'admin_password_reset',
     actorUid: actor.uid
   });
@@ -468,7 +456,7 @@ exports.generatePasswordReset = onCall(async (request) => {
     `Password reset initiated (emailAccepted=${delivery.accepted}, provider=${delivery.provider})`
   );
   return {
-    ok: true,
+    ok: delivery.accepted,
     email,
     emailAccepted: delivery.accepted,
     provider: delivery.provider,
@@ -478,7 +466,7 @@ exports.generatePasswordReset = onCall(async (request) => {
 
 /**
  * Admin-only: sends a verification email to a target user (including admin@prasatek.lk)
- * and reports honestly whether the email provider accepted the send request.
+ * and reports honestly whether Google Apps Script accepted the send request.
  */
 exports.sendVerificationEmailAdmin = onCall(async (request) => {
   const actor = await assertAdmin(request);
@@ -495,21 +483,24 @@ exports.sendVerificationEmailAdmin = onCall(async (request) => {
   }
 
   const cfg = getEmailProviderConfig();
-  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl } : undefined;
+  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl, handleCodeInApp: false } : undefined;
   const verifyLink = await auth.generateEmailVerificationLink(targetEmail, actionSettings);
+  const content = buildBrandedEmailContent({
+    heading: 'Verify Your Email Address',
+    bodyText:
+      'Please confirm your email address to protect your PrasaTek SpendFlow account and enable reliable recovery.',
+    actionLabel: 'Verify Email Address',
+    actionUrl: verifyLink,
+    securityNotice:
+      'Only click this link if you recently requested email verification for your PrasaTek SpendFlow account.',
+    footerNote:
+      'This verification link expires automatically. If you did not expect this email, you may ignore it.'
+  });
   const delivery = await sendEmailViaProvider({
     to: targetEmail,
     subject: 'Verify your PrasaTek SpendFlow email address',
-    html: buildBrandedEmailHtml({
-      heading: 'Verify Your Email Address',
-      bodyText:
-        'Please confirm your email address to protect your PrasaTek SpendFlow account and enable reliable recovery.',
-      actionLabel: 'Verify Email Address',
-      actionUrl: verifyLink,
-      footerNote:
-        'This verification link expires automatically. If you did not expect this email, you may ignore it.'
-    }),
-    text: `Verify your PrasaTek SpendFlow email address using this secure link: ${verifyLink}`,
+    html: content.html,
+    text: content.text,
     type: 'admin_verification_email',
     actorUid: actor.uid
   });
@@ -520,7 +511,7 @@ exports.sendVerificationEmailAdmin = onCall(async (request) => {
     `Verification email requested for ${maskEmail(targetEmail)} (accepted=${delivery.accepted}, provider=${delivery.provider})`
   );
   return {
-    ok: true,
+    ok: delivery.accepted,
     alreadyVerified: false,
     email: targetEmail,
     emailAccepted: delivery.accepted,
@@ -530,9 +521,8 @@ exports.sendVerificationEmailAdmin = onCall(async (request) => {
 });
 
 /**
- * Authenticated user: requests a branded verification email when a server email provider is configured,
- * enforcing a 60-second cooldown per UID. Tells client explicitly to use Firebase Auth client email
- * if the custom backend provider is not configured.
+ * Authenticated user: requests a branded verification email strictly through Google Apps Script,
+ * enforcing a 60-second cooldown per UID.
  */
 exports.requestBrandedVerificationEmail = onCall(async (request) => {
   if (!request.auth) {
@@ -549,29 +539,33 @@ exports.requestBrandedVerificationEmail = onCall(async (request) => {
   await enforceEmailCooldown(`user_verify_${uid}`, 60_000);
 
   const cfg = getEmailProviderConfig();
-  if (!cfg.appsScriptConfigured && !cfg.resendConfigured) {
+  if (!cfg.appsScriptConfigured) {
     return {
-      ok: true,
+      ok: false,
       alreadyVerified: false,
       emailAccepted: false,
-      deliveryMode: 'use_firebase_client',
-      cooldownSeconds: 60
+      provider: 'not_configured',
+      cooldownSeconds: 60,
+      reason: 'Google Apps Script email service is not configured.'
     };
   }
 
-  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl } : undefined;
+  const actionSettings = cfg.appBaseUrl ? { url: cfg.appBaseUrl, handleCodeInApp: false } : undefined;
   const verifyLink = await getAuth().generateEmailVerificationLink(userRecord.email, actionSettings);
+  const content = buildBrandedEmailContent({
+    heading: 'Verify Your Email Address',
+    bodyText:
+      'Thank you for using PrasaTek SpendFlow. Click below to verify your email address and unlock full recovery protection.',
+    actionLabel: 'Verify Email Address',
+    actionUrl: verifyLink,
+    securityNotice:
+      'Only click this link if you recently requested email verification for your PrasaTek SpendFlow account.'
+  });
   const delivery = await sendEmailViaProvider({
     to: userRecord.email,
     subject: 'Verify your PrasaTek SpendFlow email address',
-    html: buildBrandedEmailHtml({
-      heading: 'Confirm Your Email Address',
-      bodyText:
-        'Thank you for using PrasaTek SpendFlow. Click below to verify your email address and unlock full recovery protection.',
-      actionLabel: 'Verify Email Address',
-      actionUrl: verifyLink
-    }),
-    text: `Verify your PrasaTek SpendFlow email address: ${verifyLink}`,
+    html: content.html,
+    text: content.text,
     type: 'user_verification_email',
     actorUid: uid
   });
@@ -579,7 +573,6 @@ exports.requestBrandedVerificationEmail = onCall(async (request) => {
     ok: delivery.accepted,
     alreadyVerified: false,
     emailAccepted: delivery.accepted,
-    deliveryMode: delivery.accepted ? 'custom_provider' : 'use_firebase_client',
     provider: delivery.provider,
     cooldownSeconds: 60,
     reason: delivery.accepted ? null : delivery.reason
@@ -597,16 +590,17 @@ exports.sendTestDiagnosticEmail = onCall(async (request) => {
   }
   await enforceEmailCooldown(`diag_test_${actor.uid}`, 60_000);
 
+  const content = buildBrandedEmailContent({
+    heading: 'Email Delivery Check',
+    bodyText:
+      'This diagnostic message confirms that the PrasaTek SpendFlow Google Apps Script email service accepted the send request.',
+    footerNote: 'Sent from the PrasaTek SpendFlow Admin Panel diagnostic tool.'
+  });
   const delivery = await sendEmailViaProvider({
     to: targetEmail,
     subject: 'PrasaTek SpendFlow — Email System Diagnostic Test',
-    html: buildBrandedEmailHtml({
-      heading: 'Email Delivery Check',
-      bodyText:
-        'This diagnostic message confirms that your PrasaTek SpendFlow backend email provider accepted the send request.',
-      footerNote: 'Sent from the PrasaTek SpendFlow Admin Panel diagnostic tool.'
-    }),
-    text: 'PrasaTek SpendFlow email diagnostic test accepted.',
+    html: content.html,
+    text: content.text,
     type: 'diagnostic_test',
     actorUid: actor.uid
   });
@@ -651,11 +645,11 @@ exports.getEmailSystemDiagnostics = onCall(async (request) => {
   return {
     provider: cfg.provider,
     googleAppsScriptConfigured: cfg.appsScriptConfigured,
-    customProviderConfigured: cfg.appsScriptConfigured || cfg.resendConfigured,
+    customProviderConfigured: cfg.appsScriptConfigured,
     fromEmailMasked: cfg.fromEmail ? maskEmail(cfg.fromEmail) : null,
     fromName: cfg.fromName,
+    replyToEmail: cfg.replyToEmail,
     appBaseUrlConfigured: Boolean(cfg.appBaseUrl),
-    firebaseDefaultAuthEmailAvailable: true,
     recentLogs: logs
   };
 });

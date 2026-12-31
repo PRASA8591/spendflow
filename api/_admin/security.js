@@ -4,8 +4,7 @@
  *
  * Actions (strictly RBAC-enforced server-side):
  *  - overview    (security.view)  -> Safe security posture summary: suspended/disabled accounts, recent sign-ins,
- *                                    admin login failed attempt counters (NO raw IPs, secrets, or tokens),
- *                                    role/permission changes, email delivery summary
+ *                                    role/permission changes, email delivery summary (NO raw IPs, secrets, or tokens)
  *  - auditLogs   (audit.view)     -> Search, filter (action/actor/target), paginate permanent audit logs
  *  - exportAudit (audit.export)   -> Safe CSV-ready audit log export (sanitized)
  */
@@ -38,7 +37,6 @@ const SECURITY_ACTION_SET = new Set([
   'USER_CREATE',
   'PASSWORD_RESET_EMAIL',
   'SYSTEM_CONFIG_UPDATE',
-  'TEMP_ADMIN_LOGIN',
   'FIRST_SUPER_ADMIN_INIT'
 ]);
 
@@ -126,33 +124,18 @@ function createSecurityHandler(deps = {}) {
             providers: u.providers
           }));
 
-        // Aggregate failed attempt counters ONLY — never return raw IPs, keys, or secrets
-        let failedTempAdminAttempts = 0;
-        let lockedTempAdminBuckets = 0;
         let emailDeliverySummary = { sent: 0, failed: 0, total: 0 };
         let securityEvents = [];
         let roleChangeEvents = [];
 
         if (db && typeof db.collection === 'function') {
           try {
-            const rlSnap = await db.collection('tempAdminRateLimits').get();
-            const now = Date.now();
-            for (const d of rlSnap?.docs || []) {
-              const data = d.data() || {};
-              failedTempAdminAttempts += Number(data.attempts || 0);
-              if (Number(data.lockedUntilMs || 0) > now) lockedTempAdminBuckets += 1;
-            }
-          } catch {
-            // Optional diagnostic
-          }
-
-          try {
             const mailSnap = await db.collection('emailDeliveryLogs').orderBy('createdAt', 'desc').limit(100).get();
             for (const d of mailSnap?.docs || []) {
               const data = d.data() || {};
               emailDeliverySummary.total += 1;
-              if (data.status === 'sent' || data.status === 'accepted') emailDeliverySummary.sent += 1;
-              else if (data.status === 'failed' || data.status === 'error') emailDeliverySummary.failed += 1;
+              if (data.accepted === true || data.status === 'sent' || data.status === 'accepted') emailDeliverySummary.sent += 1;
+              else if (data.accepted === false || data.status === 'failed' || data.status === 'error') emailDeliverySummary.failed += 1;
             }
           } catch {
             // Optional diagnostic
@@ -176,8 +159,6 @@ function createSecurityHandler(deps = {}) {
             restrictedAccountsCount: restrictedAccounts.length,
             unverifiedEmailCount: users.filter((u) => !u.emailVerified).length,
             superAdminCount: users.filter((u) => u.isSuperAdmin).length,
-            failedTempAdminAttempts,
-            lockedTempAdminBuckets,
             emailDeliverySummary
           },
           restrictedAccounts,

@@ -319,9 +319,9 @@ export function renderSecuritySection(loaders) {
         el('span', { className: `adm-badge ${(s.restrictedAccountsCount || 0) > 0 ? 'adm-badge-danger' : 'adm-badge-success'}`, text: (s.restrictedAccountsCount || 0) > 0 ? 'Action tracked' : 'All clear' })
       ]),
       el('div', { className: 'card adm-kpi-card' }, [
-        el('div', { className: 'adm-kpi-label', text: 'Failed Temp-Admin Attempts' }),
-        el('div', { className: 'adm-kpi-value', text: String(s.failedTempAdminAttempts ?? 0) }),
-        el('span', { className: `adm-badge ${(s.lockedTempAdminBuckets || 0) > 0 ? 'adm-badge-warning' : 'adm-badge-muted'}`, text: `${s.lockedTempAdminBuckets ?? 0} rate-limited` })
+        el('div', { className: 'adm-kpi-label', text: 'Super Admins' }),
+        el('div', { className: 'adm-kpi-value', text: String(s.superAdminCount ?? 0) }),
+        el('span', { className: 'adm-badge adm-badge-super', text: 'Permanent claims' })
       ]),
       el('div', { className: 'card adm-kpi-card' }, [
         el('div', { className: 'adm-kpi-label', text: 'Unverified Emails' }),

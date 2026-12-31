@@ -1,18 +1,23 @@
 /**
- * Google Apps Script Server-to-Server Email Client (CommonJS, Node 20+).
+ * PrasaTek SpendFlow — Centralized Google Apps Script Email Service (CommonJS, Node 20+).
  *
- * Uses environment variables ONLY (never exposed to Web or Android clients):
+ * Uses server-side environment variables ONLY (never exposed to Web or Android clients):
  *   - GOOGLE_APPS_SCRIPT_URL
  *   - GOOGLE_APPS_SCRIPT_SHARED_SECRET
  *
- * Sends POST JSON containing: { secret, to, subject, htmlBody, textBody }
+ * Existing Apps Script request contract (preserved strictly):
+ *   POST JSON: { secret, to, subject, htmlBody, textBody }
+ *
+ * Never logs secrets, OTP codes, password reset links, or verification links.
  * Never reports an email as accepted unless Apps Script responds HTTP 2xx with ok/success=true.
  */
 
 const { isValidEmail, maskEmail } = require('./httpUtils');
 
 const DEFAULT_SENDER_EMAIL = 'prasateksystemsolutions@gmail.com';
+const DEFAULT_REPLY_TO_EMAIL = 'prasateksystemsolutions@gmail.com';
 const DEFAULT_SENDER_NAME = 'PrasaTek SpendFlow';
+const DEFAULT_TAGLINE = 'Personal Finance & Multi-Currency Management';
 const DEFAULT_TIMEOUT_MS = 12_000;
 const ALLOWED_SCRIPT_HOSTS = new Set([
   'script.google.com',
@@ -28,49 +33,264 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-function buildBrandedEmail({ heading, bodyText, otpCode = null, actionLabel = null, actionUrl = null, footerNote = null }) {
+function isSafeHttpsUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function buildBrandedEmail({
+  preheader = '',
+  heading,
+  greeting = '',
+  bodyText,
+  otpCode = null,
+  actionLabel = null,
+  actionUrl = null,
+  securityNotice = null,
+  footerNote = null,
+  replyToEmail = DEFAULT_REPLY_TO_EMAIL
+}) {
+  const safeSender = escapeHtml(DEFAULT_SENDER_NAME);
+  const safeTagline = escapeHtml(DEFAULT_TAGLINE);
+  const safePreheader = escapeHtml(preheader || heading || DEFAULT_SENDER_NAME);
   const safeHeading = escapeHtml(heading);
-  const safeBody = escapeHtml(bodyText).replace(/\n/g, '<br/>');
+  const safeGreeting = greeting ? `<p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#0F172A;font-weight:600;">${escapeHtml(greeting)}</p>` : '';
+  const safeBody = escapeHtml(bodyText)
+    .split(/\n{2,}/)
+    .map((para) => `<p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">${para.replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+
+  const safeReplyTo = isValidEmail(String(replyToEmail || '').trim().toLowerCase())
+    ? String(replyToEmail).trim().toLowerCase()
+    : DEFAULT_REPLY_TO_EMAIL;
+
   const safeFooter = escapeHtml(
     footerNote || 'If you did not request this email, you can safely ignore it.'
   );
+
   const otpBlock = otpCode
-    ? `<div style="margin:20px 0;padding:16px;background:#ECFDF5;border:1px dashed #047857;border-radius:12px;text-align:center;">
-         <div style="font-size:12px;color:#065F46;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">Verification Code</div>
-         <div style="margin-top:6px;font-size:28px;font-weight:800;letter-spacing:0.24em;color:#064E3B;font-family:monospace;">${escapeHtml(otpCode)}</div>
-       </div>`
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;">
+         <tr>
+           <td style="padding:18px 16px;background:#ECFDF5;border:1px dashed #047857;border-radius:12px;text-align:center;">
+             <div style="font-size:11px;color:#065F46;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;">Verification Code</div>
+             <div style="margin-top:8px;font-size:30px;font-weight:800;letter-spacing:0.26em;color:#064E3B;font-family:'Courier New',Courier,monospace;">${escapeHtml(otpCode)}</div>
+           </td>
+         </tr>
+       </table>`
     : '';
-  const ctaBlock =
-    actionUrl && actionLabel && /^https:\/\//i.test(actionUrl)
-      ? `<p style="margin:24px 0;"><a href="${escapeHtml(actionUrl)}" style="display:inline-block;padding:12px 24px;background:#047857;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;">${escapeHtml(actionLabel)}</a></p>`
-      : '';
+
+  const hasSafeAction = Boolean(actionLabel && isSafeHttpsUrl(actionUrl));
+  const safeActionUrl = hasSafeAction ? escapeHtml(actionUrl.trim()) : '';
+  const safeActionLabel = hasSafeAction ? escapeHtml(actionLabel) : '';
+
+  const ctaBlock = hasSafeAction
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 16px;">
+         <tr>
+           <td align="center" bgcolor="#047857" style="border-radius:10px;">
+             <a href="${safeActionUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;font-size:14px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:10px;">${safeActionLabel}</a>
+           </td>
+         </tr>
+       </table>
+       <p style="margin:0 0 16px;font-size:12px;line-height:1.5;color:#64748B;word-break:break-all;">
+         If the button does not work, copy and paste this link into your browser:<br/>
+         <a href="${safeActionUrl}" style="color:#047857;text-decoration:underline;">${safeActionUrl}</a>
+       </p>`
+    : '';
+
+  const securityBlock = securityNotice
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 0;">
+         <tr>
+           <td style="padding:12px 14px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;font-size:12px;line-height:1.55;color:#92400E;">
+             <strong>Security Notice:</strong> ${escapeHtml(securityNotice)}
+           </td>
+         </tr>
+       </table>`
+    : '';
 
   const htmlBody = `<!DOCTYPE html>
 <html lang="en">
-<body style="margin:0;padding:24px;background:#F3F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0F172A;">
-  <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #DCE7E2;border-radius:16px;overflow:hidden;">
-    <div style="background:#064E3B;padding:20px 24px;color:#ECFDF5;">
-      <div style="font-size:18px;font-weight:800;">${DEFAULT_SENDER_NAME}</div>
-      <div style="font-size:12px;color:#A7F3D0;margin-top:2px;">Personal Finance &amp; Multi-Currency Management</div>
-    </div>
-    <div style="padding:24px;">
-      <h1 style="margin:0 0 12px;font-size:20px;color:#064E3B;">${safeHeading}</h1>
-      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">${safeBody}</p>
-      ${otpBlock}
-      ${ctaBlock}
-      <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;">${safeFooter}</p>
-    </div>
-  </div>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${safeHeading}</title>
+</head>
+<body style="margin:0;padding:0;background:#F3F7F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
+  <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">${safePreheader}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F3F7F5;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background:#FFFFFF;border:1px solid #DCE7E2;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="background:#064E3B;padding:22px 24px;color:#ECFDF5;">
+              <div style="font-size:19px;font-weight:800;letter-spacing:-0.01em;">${safeSender}</div>
+              <div style="font-size:12px;color:#A7F3D0;margin-top:3px;">${safeTagline}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px 24px 20px;">
+              <h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;color:#064E3B;">${safeHeading}</h1>
+              ${safeGreeting}
+              ${safeBody}
+              ${otpBlock}
+              ${ctaBlock}
+              ${securityBlock}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 24px 22px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.55;color:#64748B;">
+              <p style="margin:0 0 8px;">${safeFooter}</p>
+              <p style="margin:0;">Need assistance? Reply or contact us at <a href="mailto:${escapeHtml(safeReplyTo)}" style="color:#047857;text-decoration:none;">${escapeHtml(safeReplyTo)}</a>.</p>
+              <p style="margin:8px 0 0;color:#94A3B8;font-size:11px;">&copy; ${new Date().getUTCFullYear()} ${safeSender}. All rights reserved.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 
-  const lines = [DEFAULT_SENDER_NAME, '', heading, '', bodyText];
+  const lines = [DEFAULT_SENDER_NAME, DEFAULT_TAGLINE, '', heading];
+  if (greeting) lines.push('', greeting);
+  lines.push('', String(bodyText || ''));
   if (otpCode) lines.push('', `Verification Code: ${otpCode}`);
-  if (actionUrl && actionLabel && /^https:\/\//i.test(actionUrl)) lines.push('', `${actionLabel}: ${actionUrl}`);
+  if (hasSafeAction) lines.push('', `${actionLabel}: ${actionUrl.trim()}`);
+  if (securityNotice) lines.push('', `Security Notice: ${securityNotice}`);
   lines.push('', footerNote || 'If you did not request this email, you can safely ignore it.');
+  lines.push(`Need assistance? Contact ${safeReplyTo}`);
   const textBody = lines.join('\n');
 
   return { htmlBody, textBody };
+}
+
+/**
+ * Centralized PrasaTek SpendFlow email template builders.
+ */
+const EMAIL_TEMPLATES = {
+  registration_otp: ({ otpCode, expiresInMinutes = 10, displayName = '' } = {}) => ({
+    subject: 'PrasaTek SpendFlow Email Verification',
+    type: 'register_otp',
+    ...buildBrandedEmail({
+      preheader: `Your 6-digit PrasaTek SpendFlow verification code expires in ${expiresInMinutes} minutes.`,
+      heading: 'Verify Your Email Address',
+      greeting: displayName ? `Hello ${displayName},` : '',
+      bodyText:
+        `Enter the 6-digit verification code below in PrasaTek SpendFlow to confirm your email address.\n\nThis code expires in ${expiresInMinutes} minutes and can only be used once.`,
+      otpCode,
+      securityNotice:
+        'Never share this verification code with anyone. PrasaTek SpendFlow staff will never ask for your code.',
+      footerNote:
+        'If you did not create a PrasaTek SpendFlow account, you can safely ignore this email.'
+    })
+  }),
+
+  email_verification: ({ verifyLink, displayName = '' } = {}) => ({
+    subject: 'Verify your PrasaTek SpendFlow email address',
+    type: 'firebase_email_verification',
+    ...buildBrandedEmail({
+      preheader: 'Confirm your email address to protect your PrasaTek SpendFlow account.',
+      heading: 'Verify Your Email Address',
+      greeting: displayName ? `Hello ${displayName},` : '',
+      bodyText:
+        'Please confirm your email address to protect your PrasaTek SpendFlow account and enable secure account recovery.\n\nClick the button below to complete verification. This link expires automatically.',
+      actionLabel: 'Verify Email Address',
+      actionUrl: verifyLink,
+      securityNotice:
+        'Only click this link if you recently requested email verification for your PrasaTek SpendFlow account.',
+      footerNote:
+        'If you did not expect this email, you can safely ignore it.'
+    })
+  }),
+
+  password_reset: ({ resetLink, displayName = '' } = {}) => ({
+    subject: 'Reset your PrasaTek SpendFlow password',
+    type: 'password_reset',
+    ...buildBrandedEmail({
+      preheader: 'Use this secure link to choose a new PrasaTek SpendFlow password.',
+      heading: 'Reset Your Password',
+      greeting: displayName ? `Hello ${displayName},` : '',
+      bodyText:
+        'We received a request to reset the password for your PrasaTek SpendFlow account.\n\nClick the button below to choose a new password. For your protection, this link expires automatically and can only be used once.',
+      actionLabel: 'Reset Password',
+      actionUrl: resetLink,
+      securityNotice:
+        'If you did not request a password reset, no changes have been made to your account. Do not forward or share this link with anyone.',
+      footerNote:
+        'If you have concerns about your account security, please contact our support team.'
+    })
+  }),
+
+  admin_password_reset: ({ resetLink, displayName = '' } = {}) => ({
+    subject: 'Reset your PrasaTek SpendFlow password',
+    type: 'admin_password_reset',
+    ...buildBrandedEmail({
+      preheader: 'An administrator initiated a password reset for your PrasaTek SpendFlow account.',
+      heading: 'Password Reset Request',
+      greeting: displayName ? `Hello ${displayName},` : '',
+      bodyText:
+        'A PrasaTek SpendFlow administrator initiated a password reset for your account.\n\nClick the button below to set a new password securely. This link expires automatically and can only be used once.',
+      actionLabel: 'Set New Password',
+      actionUrl: resetLink,
+      securityNotice:
+        'If you were not expecting this reset, please contact support immediately and do not share this link.',
+      footerNote:
+        'This message was sent on behalf of your PrasaTek SpendFlow administrator.'
+    })
+  }),
+
+  account_notification: ({ subject, heading, message, actionLabel = null, actionUrl = null, securityNotice = null, displayName = '' } = {}) => ({
+    subject: String(subject || 'PrasaTek SpendFlow Account Notification').trim().slice(0, 160),
+    type: 'account_notification',
+    ...buildBrandedEmail({
+      preheader: String(heading || subject || 'Account update from PrasaTek SpendFlow'),
+      heading: heading || 'Account Notification',
+      greeting: displayName ? `Hello ${displayName},` : '',
+      bodyText: message || '',
+      actionLabel,
+      actionUrl,
+      securityNotice
+    })
+  }),
+
+  admin_notification: ({ subject, heading, message, actionLabel = null, actionUrl = null, securityNotice = null } = {}) => ({
+    subject: String(subject || 'PrasaTek SpendFlow Admin Notification').trim().slice(0, 160),
+    type: 'admin_notification',
+    ...buildBrandedEmail({
+      preheader: String(heading || subject || 'Administrative notification from PrasaTek SpendFlow'),
+      heading: heading || 'Administrative Notification',
+      bodyText: message || '',
+      actionLabel,
+      actionUrl,
+      securityNotice,
+      footerNote: 'This administrative alert was generated automatically by PrasaTek SpendFlow.'
+    })
+  }),
+
+  diagnostic_test: ({ recipientLabel = '' } = {}) => ({
+    subject: 'PrasaTek SpendFlow — Email System Diagnostic Test',
+    type: 'diagnostic_test',
+    ...buildBrandedEmail({
+      preheader: 'Diagnostic check confirming Google Apps Script email delivery.',
+      heading: 'Email Delivery Check',
+      greeting: recipientLabel ? `Hello ${recipientLabel},` : '',
+      bodyText:
+        'This diagnostic email confirms that the PrasaTek SpendFlow Google Apps Script email service is reachable and accepting outbound messages.',
+      footerNote: 'Sent from the PrasaTek SpendFlow Admin Panel diagnostic tool.'
+    })
+  })
+};
+
+function buildTemplateEmail(templateKey, params = {}) {
+  const builder = EMAIL_TEMPLATES[templateKey];
+  if (typeof builder !== 'function') {
+    throw new Error(`Unknown email template: ${String(templateKey || '')}`);
+  }
+  return builder(params);
 }
 
 function validateAppsScriptUrl(rawUrl) {
@@ -99,7 +319,9 @@ function getAppsScriptConfig(env = process.env) {
     url: urlCheck.ok ? urlCheck.url : '',
     urlError: urlCheck.ok ? null : urlCheck.reason,
     hasSecret: secret.length > 0,
-    senderEmail: String(env.EMAIL_FROM || DEFAULT_SENDER_EMAIL).trim()
+    senderName: String(env.EMAIL_FROM_NAME || DEFAULT_SENDER_NAME).trim(),
+    senderEmail: String(env.EMAIL_FROM || DEFAULT_SENDER_EMAIL).trim(),
+    replyToEmail: String(env.EMAIL_REPLY_TO || DEFAULT_REPLY_TO_EMAIL).trim()
   };
 }
 
@@ -115,6 +337,7 @@ async function logDeliverySafe(db, FieldValue, entry) {
       recipientMasked: maskEmail(entry.to),
       provider: 'google_apps_script',
       accepted: Boolean(entry.accepted),
+      status: entry.accepted ? 'accepted' : 'failed',
       statusCode: Number.isFinite(entry.statusCode) ? Number(entry.statusCode) : null,
       messageId: entry.messageId ? String(entry.messageId).slice(0, 120) : null,
       errorSummary: entry.errorSummary ? String(entry.errorSummary).slice(0, 240) : null,
@@ -184,6 +407,7 @@ async function sendViaAppsScript(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    // Strictly preserve existing Google Apps Script POST JSON contract
     const response = await fetchImpl(cfg.url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -265,12 +489,33 @@ async function sendViaAppsScript(
   }
 }
 
+async function sendTemplatedEmail(templateKey, { to, actorUid = null, type = null, ...params }, options = {}) {
+  const emailPayload = buildTemplateEmail(templateKey, params);
+  return sendViaAppsScript(
+    {
+      to,
+      subject: emailPayload.subject,
+      htmlBody: emailPayload.htmlBody,
+      textBody: emailPayload.textBody,
+      type: type || emailPayload.type,
+      actorUid
+    },
+    options
+  );
+}
+
 module.exports = {
   DEFAULT_SENDER_EMAIL,
+  DEFAULT_REPLY_TO_EMAIL,
   DEFAULT_SENDER_NAME,
+  DEFAULT_TAGLINE,
+  EMAIL_TEMPLATES,
   escapeHtml,
+  isSafeHttpsUrl,
   buildBrandedEmail,
+  buildTemplateEmail,
   validateAppsScriptUrl,
   getAppsScriptConfig,
-  sendViaAppsScript
+  sendViaAppsScript,
+  sendTemplatedEmail
 };

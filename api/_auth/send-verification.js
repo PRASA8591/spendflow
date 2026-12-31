@@ -20,8 +20,14 @@ const {
   getClientIp
 } = require('../_lib/httpUtils');
 const { verifyFirebaseRequest, AuthTokenError } = require('../_lib/verifyFirebaseToken');
-const { buildBrandedEmail, sendViaAppsScript } = require('../_lib/appsScriptMailer');
+const { sendTemplatedEmail } = require('../_lib/appsScriptMailer');
 const { enforceRequestRateLimits } = require('../_lib/otpService');
+
+const CONTINUE_URI_ERROR_CODES = new Set([
+  'auth/unauthorized-continue-uri',
+  'auth/invalid-continue-uri',
+  'auth/missing-continue-uri'
+]);
 
 function createSendVerificationHandler(deps = {}) {
   return async function handler(req, res) {
@@ -110,26 +116,30 @@ function createSendVerificationHandler(deps = {}) {
       }
 
       const appBaseUrl = String(env.APP_BASE_URL || '').trim();
-      const actionSettings = appBaseUrl && /^https:\/\//i.test(appBaseUrl) ? { url: appBaseUrl } : undefined;
-      const verifyLink = await admin.auth.generateEmailVerificationLink(recipient, actionSettings);
+      const actionSettings = appBaseUrl && /^https:\/\//i.test(appBaseUrl)
+        ? { url: appBaseUrl, handleCodeInApp: false }
+        : undefined;
+      let verifyLink;
+      if (actionSettings) {
+        try {
+          verifyLink = await admin.auth.generateEmailVerificationLink(recipient, actionSettings);
+        } catch (linkErr) {
+          const code = String(linkErr?.code || '').toLowerCase();
+          if (CONTINUE_URI_ERROR_CODES.has(code)) {
+            verifyLink = await admin.auth.generateEmailVerificationLink(recipient);
+          } else {
+            throw linkErr;
+          }
+        }
+      } else {
+        verifyLink = await admin.auth.generateEmailVerificationLink(recipient);
+      }
 
-      const { htmlBody, textBody } = buildBrandedEmail({
-        heading: 'Verify Your Email Address',
-        bodyText:
-          'Please confirm your email address to protect your PrasaTek SpendFlow account and enable secure account recovery.',
-        actionLabel: 'Verify Email Address',
-        actionUrl: verifyLink,
-        footerNote:
-          'This link expires automatically. If you did not expect this email, you can safely ignore it.'
-      });
-
-      const delivery = await sendViaAppsScript(
+      const delivery = await sendTemplatedEmail(
+        'email_verification',
         {
           to: recipient,
-          subject: 'Verify your PrasaTek SpendFlow email address',
-          htmlBody,
-          textBody,
-          type: 'firebase_email_verification',
+          verifyLink,
           actorUid: authUser.uid
         },
         {

@@ -20,7 +20,7 @@ const {
   getClientIp
 } = require('../../_lib/httpUtils');
 const { verifyFirebaseRequest, AuthTokenError } = require('../../_lib/verifyFirebaseToken');
-const { buildBrandedEmail, sendViaAppsScript } = require('../../_lib/appsScriptMailer');
+const { sendTemplatedEmail } = require('../../_lib/appsScriptMailer');
 const {
   enforceRequestRateLimits,
   createOtpChallenge,
@@ -124,22 +124,12 @@ function createRequestOtpHandler(deps = {}) {
         nowMs
       });
 
-      const { htmlBody, textBody } = buildBrandedEmail({
-        heading: 'Your Verification Code',
-        bodyText:
-          'Enter this 6-digit verification code in PrasaTek SpendFlow to confirm your email address. This code expires in 10 minutes and can only be used once.',
-        otpCode: challenge.otp,
-        footerNote:
-          'Never share this code with anyone. If you did not request this email, you can safely ignore it.'
-      });
-
-      const delivery = await sendViaAppsScript(
+      const delivery = await sendTemplatedEmail(
+        'registration_otp',
         {
           to: recipient,
-          subject: 'PrasaTek SpendFlow Email Verification',
-          htmlBody,
-          textBody,
-          type: 'register_otp',
+          otpCode: challenge.otp,
+          expiresInMinutes: Math.max(1, Math.round(challenge.expiresInSeconds / 60)),
           actorUid: authUser.uid
         },
         {

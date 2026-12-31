@@ -21,7 +21,6 @@
   ],
   "rewrites": [
     { "source": "/api/admin/promote-super-admin", "destination": "/api/admin?__route=promote-super-admin" },
-    { "source": "/api/admin/temporary-login", "destination": "/api/admin?__route=temporary-login" },
     { "source": "/api/admin/verify-access", "destination": "/api/admin?__route=verify-access" },
     { "source": "/api/admin/users", "destination": "/api/admin?__route=users" },
     { "source": "/api/admin/roles", "destination": "/api/admin?__route=roles" },

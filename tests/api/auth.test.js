@@ -5,11 +5,18 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createRequestOtpHandler } = require('../../api/_auth/register/request-otp');
 const { createVerifyOtpHandler } = require('../../api/_auth/register/verify-otp');
 const { createSendVerificationHandler } = require('../../api/_auth/send-verification');
-const { createPasswordResetHandler } = require('../../api/_auth/password-reset');
-const { sendViaAppsScript } = require('../../api/_lib/appsScriptMailer');
+const { createPasswordResetHandler, GENERIC_RESET_MESSAGE } = require('../../api/_auth/password-reset');
+const {
+  DEFAULT_REPLY_TO_EMAIL,
+  EMAIL_TEMPLATES,
+  buildTemplateEmail,
+  sendViaAppsScript
+} = require('../../api/_lib/appsScriptMailer');
 const { hashKey, hashOtp } = require('../../api/_lib/otpService');
 const {
   EXPECTED_PROJECT_ID,
@@ -446,18 +453,29 @@ test('12-13. Android & Web client contract on send-verification and password-res
   assert.equal(res.statusCode, 200);
   assert.equal(res.getHeader('access-control-allow-origin'), 'https://prasatek-spendflow.vercel.app');
 
-  // Password reset hides non-existent accounts (non-enumerating)
+  // Password reset hides non-existent accounts with identical non-enumerating generic response
   res = makeRes();
   await pwdReset(makeReq({ body: { email: 'missing@example.com' } }), res);
   assert.equal(res.statusCode, 200);
-  assert.equal(res.json().emailAccepted, false);
+  const missingBody = res.json();
+  assert.equal(missingBody.ok, true);
+  assert.equal(missingBody.provider, 'google_apps_script');
+  assert.equal(missingBody.message, GENERIC_RESET_MESSAGE);
+  assert.equal('emailAccepted' in missingBody, false);
 
-  // Password reset delivers for valid account (from distinct client IP after non-existent probe)
+  // Password reset delivers via Apps Script for valid account and returns IDENTICAL generic response
   res = makeRes();
   await pwdReset(makeReq({ headers: { 'x-forwarded-for': '203.0.113.25' }, body: { email: 'web@example.com' } }), res);
   assert.equal(res.statusCode, 200);
-  assert.equal(res.json().emailAccepted, true);
+  const existingBody = res.json();
+  assert.deepEqual(existingBody, missingBody);
   assert.equal(sent.length, 3);
+  assert.equal(sent[2].secret, TEST_ENV.GOOGLE_APPS_SCRIPT_SHARED_SECRET);
+  assert.equal(sent[2].to, 'web@example.com');
+  assert.ok(sent[2].htmlBody.includes('Reset Password'));
+  assert.ok(sent[2].htmlBody.includes('prasateksystemsolutions@gmail.com'));
+  assert.ok(sent[2].textBody.includes('https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=resetPassword'));
+  assert.ok(!JSON.stringify(existingBody).includes('oobCode='));
 });
 
 test('14. Placeholder tokens rejected with friendly messages (no technical jargon leaked)', async () => {
@@ -675,4 +693,124 @@ test('19. request-otp returns 503 server_auth_unconfigured (not 401) when Vercel
   assert.ok(!/private_key|service account|default credentials|firebase id token/i.test(body.message));
 });
 
+test('20. Centralized Apps Script email templates escape HTML, validate HTTPS URLs, and include branding + reply-to', () => {
+  assert.equal(DEFAULT_REPLY_TO_EMAIL, 'prasateksystemsolutions@gmail.com');
+  for (const key of [
+    'registration_otp',
+    'email_verification',
+    'password_reset',
+    'admin_password_reset',
+    'account_notification',
+    'admin_notification',
+    'diagnostic_test'
+  ]) {
+    assert.equal(typeof EMAIL_TEMPLATES[key], 'function');
+  }
 
+  const xssTpl = buildTemplateEmail('account_notification', {
+    subject: 'Alert',
+    heading: '<script>alert(1)</script>',
+    message: 'Body <b>text</b>\n\nSecond paragraph',
+    actionLabel: 'Open',
+    actionUrl: 'javascript:alert(1)',
+    securityNotice: 'Keep your account safe.',
+    displayName: 'Alice <img src=x>'
+  });
+  assert.ok(!xssTpl.htmlBody.includes('<script>'));
+  assert.ok(!xssTpl.htmlBody.includes('javascript:alert(1)'));
+  assert.ok(xssTpl.htmlBody.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(xssTpl.htmlBody.includes('PrasaTek SpendFlow'));
+  assert.ok(xssTpl.htmlBody.includes('prasateksystemsolutions@gmail.com'));
+  assert.ok(xssTpl.htmlBody.includes('Security Notice:'));
+  assert.ok(xssTpl.textBody.includes('prasateksystemsolutions@gmail.com'));
+
+  const resetTpl = buildTemplateEmail('password_reset', {
+    resetLink: 'https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=abc123'
+  });
+  assert.ok(resetTpl.htmlBody.includes('Reset Password'));
+  assert.ok(resetTpl.htmlBody.includes('https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=resetPassword&amp;oobCode=abc123'));
+  assert.ok(resetTpl.textBody.includes('https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=abc123'));
+});
+
+test('21. Admin-initiated password reset enforces admin claim, audits without link, retries continue-URI, validates email, and rate-limits', async () => {
+  const db = createFakeFirestore();
+  let callCount = 0;
+  const auth = {
+    async verifyIdToken(token, checkRevoked) {
+      assert.equal(checkRevoked, true);
+      if (token === 'tok-super') return { uid: 'uid_super', email: 'admin@prasatek.lk', email_verified: true, admin: true, superAdmin: true, role: 'superadmin' };
+      if (token === 'tok-user') return { uid: 'uid_user', email: 'user@example.com', email_verified: true, role: 'user' };
+      throw Object.assign(new Error('invalid'), { code: 'auth/argument-error' });
+    },
+    async generatePasswordResetLink(_email, actionSettings) {
+      callCount += 1;
+      if (actionSettings) {
+        throw Object.assign(new Error('Unauthorized continue URI'), { code: 'auth/unauthorized-continue-uri' });
+      }
+      return 'https://spendwise-63ade.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=secret_reset_code';
+    }
+  };
+  const sent = [];
+  const fetchImpl = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ ok: true, id: `adm_${sent.length}` }), { status: 200 });
+  };
+  const handler = createPasswordResetHandler({ auth, db, env: TEST_ENV, fetchImpl, now: () => 1_735_300_000_000 });
+
+  // Non-admin blocked from source: 'admin'
+  let res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer tok-user' }, body: { email: 'victim@example.com', source: 'admin' } }), res);
+  assert.equal(res.statusCode, 403);
+
+  // Invalid email format rejected safely
+  res = makeRes();
+  await handler(makeReq({ body: { email: 'not-an-email' } }), res);
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.json().error, 'invalid_recipient');
+
+  // Admin reset succeeds, retries without unauthorized continue URI, sends via Apps Script, logs audit without link
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer tok-super' }, body: { email: 'target@example.com', source: 'admin' } }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().emailAccepted, true);
+  assert.equal(res.json().provider, 'google_apps_script');
+  assert.equal(callCount, 2);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].htmlBody.includes('administrator initiated a password reset'));
+  assert.equal(sent[0].secret, TEST_ENV.GOOGLE_APPS_SCRIPT_SHARED_SECRET);
+
+  const auditEntries = Array.from(db._store.entries()).filter(([k]) => k.startsWith('auditLogs/')).map(([, v]) => v);
+  assert.equal(auditEntries.length, 1);
+  assert.equal(auditEntries[0].action, 'PASSWORD_RESET_EMAIL');
+  assert.ok(!JSON.stringify(auditEntries[0]).includes('secret_reset_code'));
+
+  const mailLogs = Array.from(db._store.entries()).filter(([k]) => k.startsWith('emailDeliveryLogs/')).map(([, v]) => v);
+  assert.equal(mailLogs.length, 1);
+  assert.equal(mailLogs[0].accepted, true);
+  assert.equal(mailLogs[0].status, 'accepted');
+  assert.ok(!JSON.stringify(mailLogs[0]).includes('secret_reset_code'));
+
+  // Repeat within cooldown returns 429 rate_limited
+  res = makeRes();
+  await handler(makeReq({ headers: { authorization: 'Bearer tok-super' }, body: { email: 'target@example.com', source: 'admin' } }), res);
+  assert.equal(res.statusCode, 429);
+  assert.equal(res.json().error, 'rate_limited');
+});
+
+test('22. Web frontend and Cloud Functions contain zero direct Firebase client email sends or Resend fallback', () => {
+  const root = path.resolve(__dirname, '..', '..');
+  const firebaseSvc = fs.readFileSync(path.join(root, 'js', 'firebase-service.js'), 'utf8');
+  const functionsJs = fs.readFileSync(path.join(root, 'functions', 'index.js'), 'utf8');
+  const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+
+  assert.ok(!firebaseSvc.includes('sendPasswordResetEmail'), 'Web firebase-service.js must not import/call sendPasswordResetEmail');
+  assert.ok(!firebaseSvc.includes('sendEmailVerification'), 'Web firebase-service.js must not import/call sendEmailVerification');
+  assert.ok(firebaseSvc.includes("'/api/auth/password-reset'"));
+  assert.ok(firebaseSvc.includes("'/api/auth/send-verification'"));
+  assert.ok(firebaseSvc.includes("source: 'admin'"));
+  assert.ok(firebaseSvc.includes('applyActionCode'), 'Action code verification handling must remain intact');
+
+  assert.ok(!functionsJs.includes('api.resend.com'), 'Cloud Functions must not fall back to Resend');
+  assert.ok(!functionsJs.includes('use_firebase_client'), 'Cloud Functions must not direct clients to Firebase default email');
+  assert.ok(!envExample.includes('RESEND_API_KEY'));
+});

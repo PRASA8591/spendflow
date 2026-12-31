@@ -521,11 +521,6 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Server-only temporary admin login brute-force rate limits (zero client access)
-    match /tempAdminRateLimits/{docId} {
-      allow read, write: if false;
-    }
-
     // --- USER-SCOPED COLLECTIONS ---
     match /users/{userId} {
       // Root user authorization document (e.g., { admin: true, role: "superadmin" }).
